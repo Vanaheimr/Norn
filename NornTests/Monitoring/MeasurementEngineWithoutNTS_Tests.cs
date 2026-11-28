@@ -114,7 +114,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         /// <summary>
         /// NTPv4, NTPv5, and NTPv4 offering NTPv5 - NTPv5 from the round after the server
         /// echoed the offer. No key exchange, and an answer that counts though nothing
-        /// authenticated it: its endpoint was configured so.
+        /// authenticated it: its endpoint was configured so. The version each server
+        /// answered in last is the engine's AnsweredNTPVersionOf.
         /// </summary>
         [Test]
         public async Task NTPWithoutAuthenticationIsMeasuredInTheVersionsNamed()
@@ -127,8 +128,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
 
             await using var other   = Engine();
             var both      = Endpoint(NTPProtection.None, 5, 4);
+            var unasked   = other.AnsweredNTPVersionOf(both.Hostname);
             var offered   = await other.MeasureSingleServer(both, Guid.NewGuid(), NoNameServers());
+            var inOffer   = other.AnsweredNTPVersionOf(both.Hostname);
             var taken     = await other.MeasureSingleServer(both, Guid.NewGuid(), NoNameServers());
+            var inTaken   = other.AnsweredNTPVersionOf(both.Hostname);
 
             Assert.Multiple(() => {
 
@@ -146,6 +150,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(offered.NTP?.NTPVersion,           Is.EqualTo(4), "NTPv5 before the server echoed the offer");
                 Assert.That(taken.Success,                     Is.True,  taken.ErrorMessage?.ToString());
                 Assert.That(taken.NTP?.NTPVersion,             Is.EqualTo(5), "NTPv4 after the echo");
+
+                Assert.That(engine.AnsweredNTPVersionOf(both.Hostname), Is.EqualTo(5), "the version of the last answer");
+                Assert.That(unasked,                           Is.Null,       "a version before an answer");
+                Assert.That(inOffer,                           Is.EqualTo(4));
+                Assert.That(inTaken,                           Is.EqualTo(5));
 
                 Assert.That(engine.KeyExchanges,               Is.Empty);
 
@@ -224,6 +233,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
 
             var failed    = await engine.MeasureSingleServer(failing, Guid.NewGuid(), NoNameServers());
             var udpAfter  = server.Metrics.NTPRequestsReceived;
+            var answered  = engine.AnsweredNTPVersionOf(failing.Hostname);
 
             Assert.Multiple(() => {
                 Assert.That(result.Success,         Is.False);
@@ -231,6 +241,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(failed.Success,         Is.False);
                 Assert.That(failed.ErrorMessage?.ToString(), Does.Contain("no way to it"));
                 Assert.That(udpAfter,               Is.EqualTo(udpBefore), "asked over UDP instead");
+                Assert.That(answered,               Is.Null,  "a version without an answer");
             });
 
         }

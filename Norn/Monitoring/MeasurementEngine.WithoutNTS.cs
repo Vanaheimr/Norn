@@ -131,6 +131,33 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
         /// </summary>
         private readonly ConcurrentDictionary<DomainName, WithoutNTSState> withoutNTS = [];
 
+        /// <summary>
+        /// The version of NTP of the last measurement of each server measured
+        /// without NTS that got an answer, by its host name.
+        /// </summary>
+        private readonly ConcurrentDictionary<DomainName, Byte> answeredWithoutNTS = [];
+
+        #endregion
+
+
+        #region AnsweredNTPVersionOf(Hostname)
+
+        /// <summary>
+        /// The version of NTP the given server, measured without NTS, answered in
+        /// at its last measurement that got an answer: 4 or 5 - or null before
+        /// one, and for a server measured with NTS, whose version is the one its
+        /// key exchange agreed on (see <see cref="CachedNTSKEState.NTPVersion"/>).
+        /// </summary>
+        /// <remarks>
+        /// Over NTPv4 offering NTPv5 it is 4 until the server has echoed the offer,
+        /// and 5 from the first answer in NTPv5 on.
+        /// </remarks>
+        public Byte? AnsweredNTPVersionOf(DomainName Hostname)
+
+            => answeredWithoutNTS.TryGetValue(Hostname, out var version)
+                   ? version
+                   : null;
+
         #endregion
 
 
@@ -154,6 +181,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
         /// </summary>
         private Boolean ForgetWithoutNTS(DomainName Hostname)
         {
+
+            answeredWithoutNTS.TryRemove(Hostname, out _);
 
             if (!withoutNTS.TryRemove(Hostname, out var state))
                 return false;
@@ -201,6 +230,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
             {
 
                 TotalStopwatch.Stop();
+
+                // The version it answered in, which NegotiatedVersion of the white
+                // paper Secure Time Synchronization (section 3.2.4) reads.
+                if (NTP is { Success: true })
+                    answeredWithoutNTS[Server.Hostname] = NTP.NTPVersion;
 
                 return new NTSMeasurementResult(Server.Hostname, RoundId, Timestamp: timeProvider.GetUtcNow()) {
                            DNS             = DNS,
