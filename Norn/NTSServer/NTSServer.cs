@@ -3199,7 +3199,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                                  MonotonicReceiveTimestamp:  monotonic);
 
                                     },
+                                    // White paper "Secure Time Synchronization" § 2.3, as for
+                                    // NTPv4: with the key asked for while it is valid, or none.
+                                    SigningKeyFor,
                                     out var response,
+                                    out var secondResponse,
                                     out var errorResponse
                                 );
 
@@ -3247,6 +3251,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             if (sentFlags.HasFlag(NTPv5Flags.InterleavedMode))
                 System.Threading.Interlocked.Increment(ref ntpv5InterleavedResponsesSent);
+
+            // As for NTPv4: signed once the first response, the measurement, has gone.
+            if (secondResponse?.Invoke() is Byte[] signed)
+            {
+                await Send(signed, CancellationToken).ConfigureAwait(false);
+                System.Threading.Interlocked.Increment(ref ntpSignedResponsesSent);
+            }
 
         }
 

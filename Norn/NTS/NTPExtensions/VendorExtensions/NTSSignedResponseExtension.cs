@@ -203,14 +203,32 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTP
             if (KeyId != PublicKey.Id)
                 return false;
 
+            var data = ExtractSignedPrefix(NTPResponse)
+                           ?? new NTPPacket(
+                                  NTPResponse,
+                                  NTPResponse.Extensions.Where(e => !e.Encrypted && e is not NTSSignedResponseExtension)
+                              ).ToByteArray();
+
+            return VerifySignature(data, Signature, PublicKey);
+
+        }
+
+        /// <summary>
+        /// Whether the given signature is that of the given public key over the given octets:
+        /// the check of a signed response, in NTPv4 and in NTPv5 alike.
+        /// </summary>
+        /// <param name="SignedData">The octets the signature is over.</param>
+        /// <param name="Signature">The signature.</param>
+        /// <param name="PublicKey">The public key to check it against.</param>
+        public static Boolean VerifySignature(ReadOnlySpan<Byte>  SignedData,
+                                              Byte[]              Signature,
+                                              PublicKey           PublicKey)
+        {
+
             try
             {
 
-                var data            = ExtractSignedPrefix(NTPResponse)
-                                          ?? new NTPPacket(
-                                                 NTPResponse,
-                                                 NTPResponse.Extensions.Where(e => !e.Encrypted && e is not NTSSignedResponseExtension)
-                                             ).ToByteArray();
+                var data            = SignedData.ToArray();
 
                 var ellipticCurve   = SecNamedCurves.GetByName(PublicKey.EllipticCurve);
 

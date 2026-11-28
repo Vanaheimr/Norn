@@ -147,7 +147,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
         NTSCookiePlaceholder        = 0x0304,
 
         /// <summary>RFC 8915 § 5.6, the NTS Authenticator and Encrypted Extension Fields.</summary>
-        NTSAuthenticator            = 0x0404
+        NTSAuthenticator            = 0x0404,
+
+
+        // The signed responses of the white paper "Secure Time Synchronization" § 2.3, by the
+        // types they have in NTPv4, in the framing of § 7. They are no part of the draft: see
+        // NTPv5SignedResponse.
+
+        /// <summary>Asks for a signed second response, naming the key by its id.</summary>
+        SignedResponseRequest       = 0xFF00,
+
+        /// <summary>Says whether a signed second response follows.</summary>
+        SignedResponseAnnouncement  = 0xFF01,
+
+        /// <summary>The signature of the second response over everything before it.</summary>
+        SignedResponse              = 0xFF02
 
     }
 

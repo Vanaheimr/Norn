@@ -173,10 +173,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             keyPairGenerator.Init(keyGenParams);
             var keyPair           = keyPairGenerator.GenerateKeyPair();
 
+            // The curve the key is on, and a hash of its strength: a key of P-384 that called
+            // itself one of P-256 could neither be parsed nor checked by anyone who believed it.
             return new (
                        Id,
                        SerializePrivateKey((ECPrivateKeyParameters) keyPair.Private),
-                       SerializePublicKey ((ECPublicKeyParameters)  keyPair.Public)
+                       SerializePublicKey ((ECPublicKeyParameters)  keyPair.Public),
+                       EllipticCurve:       EllipticCurve,
+                       SignatureAlgorithm:  ellipticCurve.N.BitLength switch {
+                                                > 384  => "SHA-512withECDSA",
+                                                > 256  => "SHA-384withECDSA",
+                                                _      => "SHA-256withECDSA"
+                                            }
                    );
 
         }

@@ -191,26 +191,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
         /// server is measured with.
         /// </para>
         /// <para>
-        /// A server asked for signed responses is asked in NTPv4 alone, whatever this says: the
-        /// signed second response is an extension of NTPv4 - see
-        /// <see cref="EffectiveNTPVersions"/>.
+        /// <see cref="SignedResponses"/> are asked for in the version the server is measured
+        /// in, in NTPv5 as well (NTPv5SignedResponse).
         /// </para>
         /// </remarks>
         public IReadOnlyList<Byte>             NTPVersions            { get; set; }
 
         /// <summary>
         /// The versions of NTP the server is actually asked in: <see cref="NTPVersions"/>, but
-        /// NTPv4 alone where signed responses are asked for, or where it names no version this
-        /// engine speaks.
+        /// NTPv4 alone where it names no version this engine speaks.
         /// </summary>
         [JsonIgnore]
         public IReadOnlyList<Byte>             EffectiveNTPVersions
         {
             get
             {
-
-                if (SignedResponses)
-                    return [ 4 ];
 
                 var versions = NTPVersions.Where(version => version is 4 or 5).Distinct().ToArray();
 

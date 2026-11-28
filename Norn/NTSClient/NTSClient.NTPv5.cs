@@ -90,6 +90,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="Limits">The maximums of § 9.5.</param>
         /// <param name="CorrectionParameters">What § 8 needs besides the corrections.</param>
         /// <param name="NTPServer">Which of the servers the key exchange named to send this request to.</param>
+        /// <param name="SignedResponseMode">
+        /// Whether to ask for a signed second response (white paper "Secure Time
+        /// Synchronization" § 2.3, in NTPv5 as <see cref="NTPv5SignedResponse"/> has it), under
+        /// NTS only. Its signature is checked against the public keys of the key exchange, as
+        /// for NTPv4.
+        /// </param>
+        /// <param name="SignedResponseKeyId">The id of the key the response is to be signed with, or AnyKey.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
         /// <remarks>
         /// <para>
@@ -97,6 +104,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// valid response within the timeout, as RFC 8915 § 5.7 has an NTS client do: one
         /// forged datagram must not end the query. An Authentication NAK takes effect only
         /// when nothing valid followed it, and then retires the cookies.
+        /// </para>
+        /// <para>
+        /// Where a signed second response was asked for and announced, the wait for it comes out
+        /// of the same timeout, and a query whose second response does not come, or whose
+        /// signature fails, fails as one of NTPv4 does.
         /// </para>
         /// <para>
         /// T1 is read right after the send. Unlike an NTPv4 client, an NTPv5 one does not put
@@ -114,6 +126,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                  NTPv5UsabilityLimits?             Limits                 = null,
                                                  NTPv5CorrectionParameters?        CorrectionParameters   = null,
                                                  String?                           NTPServer              = null,
+                                                 SignedResponseMode                SignedResponseMode     = SignedResponseMode.None,
+                                                 UInt16                            SignedResponseKeyId    = NTSRequestSignedResponseExtension.AnyKey,
                                                  CancellationToken                 CancellationToken      = default)
 
             => QueryNTPv5Core(Timeout,
@@ -126,6 +140,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                               Limits,
                               CorrectionParameters,
                               NTPServer,
+                              SignedResponseMode,
+                              SignedResponseKeyId,
                               OverSSH: null,
                               CancellationToken);
 
@@ -166,8 +182,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                               AccessState,
                               Limits,
                               CorrectionParameters,
-                              NTPServer:      null,
-                              OverSSH:        Channel,
+                              NTPServer:            null,
+                              SignedResponseMode:   SignedResponseMode.None,
+                              SignedResponseKeyId:  NTSRequestSignedResponseExtension.AnyKey,
+                              OverSSH:              Channel,
                               CancellationToken);
 
 
@@ -184,6 +202,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                             NTPv5UsabilityLimits?             Limits,
                                                             NTPv5CorrectionParameters?        CorrectionParameters,
                                                             String?                           NTPServer,
+                                                            SignedResponseMode                SignedResponseMode,
+                                                            UInt16                            SignedResponseKeyId,
                                                             NTPOverSSHChannel?                OverSSH,
                                                             CancellationToken                 CancellationToken)
         {
@@ -310,6 +330,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             var flags        = (AcceptUnsynchronized ? NTPv5Flags.Unsynchronized  : NTPv5Flags.None) |
                                (interleaved is not null ? NTPv5Flags.InterleavedMode : NTPv5Flags.None);
 
+            // White paper "Secure Time Synchronization" § 2.3, in NTPv5: the request under the
+            // authenticator, and the room the signature takes in the second response, which is
+            // as long as this request. For the key asked for, or the longest the key exchange
+            // named where any of them will do.
+            var signed       = SignedResponseMode != SignedResponseMode.None && NTSKEResponse is not null && cookie is not null;
+
+            var fields       = new List<NTPv5ExtensionField>(ExtensionFields ?? []);
+
+            if (signed)
+            {
+
+                var keys = NTSKEResponse!.PublicKeys.Where(key => SignedResponseKeyId == NTSRequestSignedResponseExtension.AnyKey ||
+                                                                  key.Id               == SignedResponseKeyId);
+
+                fields.Add(NTPv5SignedResponse.Request(SignedResponseKeyId));
+                fields.Add(NTPv5ExtensionField.Padding(NTPv5SignedResponse.Room(keys)));
+
+            }
+
             NTPv5ClientRequest request;
 
             try
@@ -319,7 +358,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                    ServerCookie:         interleaved?.NextServerCookie ?? 0,
                                                    RequestCorrection:    RequestCorrection,
                                                    RequestReferenceIds:  NTPv5OwnReferenceId is not null,
-                                                   ExtensionFields:      ExtensionFields,
+                                                   ExtensionFields:      fields,
                                                    NTS:                  NTSKEResponse is not null && cookie is not null
                                                                              ? new NTPv5ClientNTS(NTSKEResponse.C2SKey,
                                                                                                   NTSKEResponse.S2CKey,
@@ -455,21 +494,92 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                               request.IsNTS ? NTPKissTrust.Authenticated : NTPKissTrust.Unprotected);
                     }
 
-                    return new NTPv5QueryResult(true,
-                                                null,
-                                                NTSQueryErrorCategory.None,
-                                                remoteEndPoint,
-                                                remoteDescription,
-                                                request,
-                                                validation,
-                                                unusable,
-                                                measurement,
-                                                referenceIds,
-                                                isLoop,
-                                                mayQuery,
-                                                validation.Cookies.Count,
-                                                AvailableCookieCount,
-                                                Stopwatch.GetElapsedTime(sendStopwatchTimestamp, receiveStopwatchTimestamp));
+                    var result       = new NTPv5QueryResult(true,
+                                                            null,
+                                                            NTSQueryErrorCategory.None,
+                                                            remoteEndPoint,
+                                                            remoteDescription,
+                                                            request,
+                                                            validation,
+                                                            unusable,
+                                                            measurement,
+                                                            referenceIds,
+                                                            isLoop,
+                                                            mayQuery,
+                                                            validation.Cookies.Count,
+                                                            AvailableCookieCount,
+                                                            Stopwatch.GetElapsedTime(sendStopwatchTimestamp, receiveStopwatchTimestamp));
+
+                    if (!signed)
+                        return result;
+
+                    #region A signed second response, where one was announced
+
+                    // Only an announcement the authenticator covers; without one the response
+                    // is not signed, which fails the query no more than in NTPv4.
+                    if (!NTPv5SignedResponse.IsAnnounced(response) ||
+                        NTPv5SignedResponse.PrefixLength(response) is not Int32 prefixLength)
+                        return result with { SignatureVerification = NTSSignatureVerification.NotSigned };
+
+                    var first             = datagram.Buffer;
+                    var passedOver        = (String?) null;
+
+                    while (true)
+                    {
+
+                        var remaining2 = timeout - Stopwatch.GetElapsedTime(sendStopwatchTimestamp);
+
+                        var received2  = remaining2 > TimeSpan.Zero
+                                             ? await ReceiveResponseAsync(udpSocket, receiveBuffer.Bytes, remaining2, OverSSH, CancellationToken).ConfigureAwait(false)
+                                             : (Result: (UdpReceiveResult?) null, TimedOut: true);
+
+                        if (received2.TimedOut || received2.Result is not UdpReceiveResult candidate)
+                            return Fail(passedOver is not null
+                                            ? $"The 2nd NTPv5 response of {remoteDescription} is none: {passedOver}"
+                                            : $"No 2nd NTPv5 response from {remoteDescription} within {Math.Round(timeout.TotalSeconds, 2)} seconds timeout!",
+                                        passedOver is not null ? NTSQueryErrorCategory.Protocol : NTSQueryErrorCategory.NTPTimeout,
+                                        remoteEndPoint, remoteDescription, request, validation);
+
+                        if (!EndpointsMatch(candidate.RemoteEndPoint, destination))
+                            continue;
+
+                        // It begins with the first response up to the end of its authenticator,
+                        // or it is passed over: whatever else it is, it is not this one.
+                        if (!NTPv5SignedResponse.TryReadSecondResponse(candidate.Buffer,
+                                                                       first,
+                                                                       prefixLength,
+                                                                       out var keyId,
+                                                                       out var signature,
+                                                                       out var notSecond))
+                        {
+                            passedOver = notSecond;
+                            continue;
+                        }
+
+                        var verification = VerifyNTPv5Signature(candidate.Buffer.AsSpan(0, prefixLength),
+                                                                keyId,
+                                                                signature,
+                                                                response,
+                                                                NTSKEResponse,
+                                                                SignedResponseKeyId);
+
+                        var signedResult = result with {
+                                               SignatureVerification  = verification,
+                                               SignatureKeyId         = keyId,
+                                               SignedResponse         = candidate.Buffer.ToArray()
+                                           };
+
+                        return SignatureFailure(verification, keyId, SignedResponseKeyId, "2nd NTPv5 response") is String failure
+                                   ? signedResult with {
+                                         Success        = false,
+                                         ErrorMessage   = failure,
+                                         ErrorCategory  = NTSQueryErrorCategory.NTSAuthentication
+                                     }
+                                   : signedResult;
+
+                    }
+
+                    #endregion
 
                 }
 
@@ -491,6 +601,51 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                 : $"NTPv5 request to {remoteDescription} could not be sent: {e.Message}",
                             NTSQueryErrorCategory.Exception, remoteEndPoint, remoteDescription, request);
             }
+
+        }
+
+        #endregion
+
+        #region (private static) VerifyNTPv5Signature(SignedData, KeyId, Signature, Response, NTSKEResponse, RequestedKeyId)
+
+        /// <summary>
+        /// What becomes of the signature of a second NTPv5 response, as of one of NTPv4: checked
+        /// against the public keys of the key exchange and no others, and against a key that was
+        /// valid at the transmit time of the response, which the authenticator vouches for.
+        /// </summary>
+        private static NTSSignatureVerification VerifyNTPv5Signature(ReadOnlySpan<Byte>  SignedData,
+                                                                     UInt16              KeyId,
+                                                                     Byte[]              Signature,
+                                                                     NTPv5Packet         Response,
+                                                                     NTSKE_Response?     NTSKEResponse,
+                                                                     UInt16              RequestedKeyId)
+        {
+
+            if (RequestedKeyId != NTSRequestSignedResponseExtension.AnyKey &&
+                RequestedKeyId != KeyId)
+                return NTSSignatureVerification.WrongKey;
+
+            PublicKey? publicKey = null;
+
+            try
+            {
+                publicKey = NTSKEResponse?.PublicKeys.FirstOrDefault(key => key.Id == KeyId);
+            }
+            catch
+            {
+                // A public key record that cannot be read names no key.
+            }
+
+            if (publicKey is null)
+                return NTSSignatureVerification.UnknownKey;
+
+            if (!NTSSignedResponseExtension.VerifySignature(SignedData, Signature, publicKey))
+                return NTSSignatureVerification.Invalid;
+
+            return NTPv5Client.TransmitTime(Response) is DateTime signedAt &&
+                   publicKey.IsValidAt(new DateTimeOffset(signedAt, TimeSpan.Zero))
+                       ? NTSSignatureVerification.Verified
+                       : NTSSignatureVerification.KeyNotValid;
 
         }
 
@@ -555,6 +710,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                               Limits:                null,
                                               CorrectionParameters:  null,
                                               NTPServer:             null,
+                                              SignedResponseMode:    SignedResponseMode.None,
+                                              SignedResponseKeyId:   NTSRequestSignedResponseExtension.AnyKey,
                                               OverSSH:               OverSSH,
                                               CancellationToken:     CancellationToken).ConfigureAwait(false);
 

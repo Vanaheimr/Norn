@@ -1385,6 +1385,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
 
             var keys = CachedState.NTSKEResponse?.PublicKeys.ToArray() ?? [];
 
+            // A server measured in NTPv5 is asked in NTPv5, with the cookies of the same key
+            // exchange, and signs the same way (white paper "Secure Time Synchronization" § 2.3).
+            if (NTPVersionOf(CachedState) == 5)
+                return await RequestSignedNTPv5Response(ntsClient, CachedState, keys, CancellationToken).ConfigureAwait(false);
+
             try
             {
 

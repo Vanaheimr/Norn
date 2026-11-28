@@ -69,6 +69,22 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     {
 
         /// <summary>
+        /// What became of the signature of a signed second response (white paper "Secure Time
+        /// Synchronization" § 2.3), where one was asked for.
+        /// </summary>
+        public NTSSignatureVerification  SignatureVerification  { get; init; } = NTSSignatureVerification.NotRequested;
+
+        /// <summary>
+        /// The id of the key the second response is signed with, where one came.
+        /// </summary>
+        public UInt16?                   SignatureKeyId         { get; init; }
+
+        /// <summary>
+        /// The signed second response as it came, signature included, where one came.
+        /// </summary>
+        public Byte[]?                   SignedResponse         { get; init; }
+
+        /// <summary>
         /// The response that decided the query.
         /// </summary>
         public NTPv5Packet?  Response

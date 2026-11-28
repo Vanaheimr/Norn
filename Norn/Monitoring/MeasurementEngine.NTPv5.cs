@@ -296,6 +296,76 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
 
         #endregion
 
+        #region (private) RequestSignedNTPv5Response(NTSClient, CachedState, Keys, CancellationToken)
+
+        /// <summary>
+        /// The signed response of a server asked in NTPv5: one more NTPv5 query, after the
+        /// measurement, that asks for a signed second response - as for NTPv4, with the first
+        /// key the key exchange named, and reported the same way, the second response as it
+        /// came standing in for the packet.
+        /// </summary>
+        private async Task<SignedResponseResult> RequestSignedNTPv5Response(NTSClient          NTSClient,
+                                                                            CachedNTSKEState   CachedState,
+                                                                            PublicKey[]        Keys,
+                                                                            CancellationToken  CancellationToken)
+        {
+
+            try
+            {
+
+                var answer = await NTSClient.QueryNTPv5(Timeout:              config.NTPTimeout,
+                                                        NTSKEResponse:        CachedState.NTSKEResponse,
+                                                        AcceptUnsynchronized: true,
+                                                        SignedResponseMode:   SignedResponseMode.Scheduled,
+                                                        SignedResponseKeyId:  Keys.FirstOrDefault()?.Id ?? NTSRequestSignedResponseExtension.AnyKey,
+                                                        CancellationToken:    CancellationToken).ConfigureAwait(false);
+
+                if (NTSClient.LastNTSKEResponse is NTSKE_Response currentKE &&
+                    !ReferenceEquals(CachedState.NTSKEResponse, currentKE))
+                {
+                    CachedState.NTSKEResponse = currentKE;
+                    CachedState.LastRefreshed = timeProvider.GetUtcNow();
+                }
+
+                CachedState.RemainingCookies = ToByteCookieCount(answer.RemainingCookies);
+
+                // As for NTPv4: a signature that does not verify fails the query, and is
+                // reported here all the same, as the signed response that came.
+                if (answer.SignedResponse is not Byte[] packet)
+                    return new SignedResponseResult(false, ErrorMessage: answer.Success
+                                                                             ? "The response was not signed"
+                                                                             : answer.ErrorMessage ?? "No signed response");
+
+                return answer.SignatureVerification switch {
+
+                           NTSSignatureVerification.Verified
+                               => new SignedResponseResult(true, packet, answer.SignatureKeyId, true),
+
+                           NTSSignatureVerification.Invalid or NTSSignatureVerification.KeyNotValid
+                               => new SignedResponseResult(true, packet, answer.SignatureKeyId, false, answer.ErrorMessage),
+
+                           NTSSignatureVerification.WrongKey
+                               => new SignedResponseResult(true, packet, answer.SignatureKeyId, null,
+                                                           $"The response is signed with the key {answer.SignatureKeyId}, which was not the one asked for"),
+
+                           NTSSignatureVerification.UnknownKey
+                               => new SignedResponseResult(true, packet, answer.SignatureKeyId, null,
+                                                           $"The key exchange named no public key {answer.SignatureKeyId}"),
+
+                           _   => new SignedResponseResult(false, packet, ErrorMessage: "The response was not signed")
+
+                       };
+
+            }
+            catch (Exception e) when (!CancellationToken.IsCancellationRequested)
+            {
+                return new SignedResponseResult(false, ErrorMessage: e.Message);
+            }
+
+        }
+
+        #endregion
+
         #region (private) NTPv5CapabilityOf(Server, DNSClient, CancellationToken)
 
         /// <summary>

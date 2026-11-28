@@ -19,6 +19,8 @@
 
 using System.Diagnostics.CodeAnalysis;
 
+using org.GraphDefined.Vanaheimr.Norn.NTS;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
@@ -261,10 +263,61 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                                                      Func<NTPv5Packet, Boolean, NTPv5Exchange>   Exchange,
                                                      [NotNullWhen(true)]  out Byte[]?            Response,
                                                      out String?                                 ErrorResponse)
+
+            => TryRespond(Request,
+                          ReceiveTime,
+                          Clock,
+                          NTS,
+                          Exchange,
+                          SigningKeyFor: null,
+                          out Response,
+                          out _,
+                          out ErrorResponse);
+
+        #endregion
+
+        #region TryRespond(Request, ReceiveTime, Clock, NTS, Exchange, SigningKeyFor, out Response, out SecondResponse, out ErrorResponse)
+
+        /// <summary>
+        /// The response to the given request, following § 10 and, for a request of NTS, § 11,
+        /// in whichever mode the exchange decides - and, where the request asks for one under
+        /// its authenticator, the signed second response of <see cref="NTPv5SignedResponse"/>.
+        /// </summary>
+        /// <param name="Request">The datagram of the request.</param>
+        /// <param name="ReceiveTime">When it was received, for the era of § 6.</param>
+        /// <param name="Clock">What the server says of its clock.</param>
+        /// <param name="NTS">The server's NTS, or null for a server that knows none: its fields are then as unknown as any other.</param>
+        /// <param name="Exchange">
+        /// Decides the timestamps and cookie of the response, given the request and whether it
+        /// was authenticated. Called once, for a request that will be answered unless the
+        /// response comes out too long, and not at all for one that will be dropped or NAKed -
+        /// so that nothing is remembered of those.
+        /// </param>
+        /// <param name="SigningKeyFor">
+        /// The key a response is signed with when the request asks for the key of the given id,
+        /// or null where there is none to sign with; null for a server that signs nothing.
+        /// </param>
+        /// <param name="Response">The datagram of the response, when there is one.</param>
+        /// <param name="SecondResponse">
+        /// Where a signed second response was announced, what makes it: called once the first
+        /// response has been sent, so that the time the signature takes is not in the
+        /// measurement.
+        /// </param>
+        /// <param name="ErrorResponse">Why there is none, when there is none.</param>
+        public static NTPv5RequestOutcome TryRespond(ReadOnlySpan<Byte>                          Request,
+                                                     DateTime                                    ReceiveTime,
+                                                     NTPv5ServerClock                            Clock,
+                                                     NTPv5NTSService?                            NTS,
+                                                     Func<NTPv5Packet, Boolean, NTPv5Exchange>   Exchange,
+                                                     Func<UInt16, KeyPair?>?                     SigningKeyFor,
+                                                     [NotNullWhen(true)]  out Byte[]?            Response,
+                                                     out Func<Byte[]?>?                          SecondResponse,
+                                                     out String?                                 ErrorResponse)
         {
 
-            Response       = null;
-            ErrorResponse  = null;
+            Response        = null;
+            SecondResponse  = null;
+            ErrorResponse   = null;
 
             #region Steps 2 and 3: an NTPv5 request, well framed
 
@@ -375,9 +428,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
             // Of a request of NTS only what its authenticator covers: a field after it could have
             // been added by anyone on the way. The one exception is the Correction, which is
             // never authenticated and is added to by the devices on the way by design (§ 7.7).
-            var responseFields  = new List<NTPv5ExtensionField>();
-            var timescales      = new HashSet<NTPv5Timescale>();
-            var correction      = (NTPv5ExtensionField?) null;
+            var responseFields     = new List<NTPv5ExtensionField>();
+            var timescales         = new HashSet<NTPv5Timescale>();
+            var correction         = (NTPv5ExtensionField?) null;
+
+            // The signed second response, where it is asked for and announced: the key, and
+            // where its announcement is, which is changed to "none follows" where the room the
+            // signature needs is not there after all.
+            var signingKey         = (KeyPair?) null;
+            var announcementIndex  = -1;
 
             for (var index = 0; index < request.ExtensionFields.Count; index++)
             {
@@ -430,6 +489,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                                            NTPv5Packet.TryShift(NTPv5Packet.EraOf(ReceiveTime), exchange.ReceiveTimestamp, known, out var era, out var shifted)
                                                ? NTPv5ExtensionField.SecondaryReceiveTimestamp(timescale, era, shifted)
                                                : NTPv5ExtensionField.SecondaryReceiveTimestamp(timescale));
+                        break;
+
+                    // White paper "Secure Time Synchronization" § 2.3: only under NTS, which is
+                    // what the public keys came with, and only the first such request. The
+                    // announcement is as long as the request, and says whether a second
+                    // response follows.
+                    case NTPv5ExtensionTypes.SignedResponseRequest when session is not null &&
+                                                                        announcementIndex < 0 &&
+                                                                        NTPv5SignedResponse.TryReadRequest(field, out var keyId):
+                        signingKey         = SigningKeyFor?.Invoke(keyId);
+                        announcementIndex  = responseFields.Count;
+                        responseFields.Add(NTPv5SignedResponse.Announcement(signingKey is not null));
                         break;
 
                     case NTPv5ExtensionTypes.TimeSourcesRequest when Clock.TimeSources is not null:
@@ -516,11 +587,44 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
             if (session is not null)
             {
 
-                while (cookieCount > 0 &&
-                       request.Length < answeredLength + NTPv5NTS.AuthenticatorLength(session.AEADAlgorithm, cookies.Take(cookieCount).Sum(cookie => cookie.Length)))
+                // The room of a signature is kept free first: a client that asks for one
+                // reserves it, and one that reserved too little gets its cookies and no
+                // signature rather than the other way round.
+                Int32 CookiesThatFit(Int32 Room)
                 {
-                    cookieCount--;
+
+                    var count = cookies.Count;
+
+                    while (count > 0 &&
+                           request.Length < answeredLength + Room + NTPv5NTS.AuthenticatorLength(session.AEADAlgorithm, cookies.Take(count).Sum(cookie => cookie.Length)))
+                    {
+                        count--;
+                    }
+
+                    return count;
+
                 }
+
+                var allCookies = CookiesThatFit(0);
+
+                if (signingKey is not null)
+                {
+
+                    var room = NTPv5SignedResponse.Room(signingKey);
+
+                    cookieCount = CookiesThatFit(room);
+
+                    if (cookieCount < allCookies ||
+                        request.Length < answeredLength + room + NTPv5NTS.AuthenticatorLength(session.AEADAlgorithm, cookies.Take(cookieCount).Sum(cookie => cookie.Length)))
+                    {
+                        signingKey                         = null;
+                        responseFields[announcementIndex]  = NTPv5SignedResponse.Announcement(false);
+                        cookieCount                        = allCookies;
+                    }
+
+                }
+                else
+                    cookieCount = allCookies;
 
                 shortBy = request.Length - answeredLength - NTPv5NTS.AuthenticatorLength(session.AEADAlgorithm, cookies.Take(cookieCount).Sum(cookie => cookie.Length));
 
@@ -536,8 +640,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
 
             // Both lengths are whole multiples of 4, so what is short is either nothing or a
             // Padding field of at least its header - before the authenticator, which covers it,
-            // and before the Correction, which stays last.
-            if (shortBy > 0)
+            // and before the Correction, which stays last. Where a signed second response
+            // follows, after the authenticator instead: it is the room the signature takes in
+            // the second response, whose authenticated part is the first one's.
+            if (shortBy > 0 && signingKey is null)
                 responseFields.Add(NTPv5ExtensionField.Padding(shortBy));
 
             if (session is not null)
@@ -560,6 +666,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
 
             }
 
+            var prefixLength = NTPv5Packet.HeaderLength + responseFields.Sum(field => field.PaddedLength);
+
+            if (shortBy > 0 && signingKey is not null)
+                responseFields.Add(NTPv5ExtensionField.Padding(shortBy));
+
             if (correction is not null)
                 responseFields.Add(correction);
 
@@ -570,6 +681,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                 ErrorResponse = $"The response came out {Response.Length} octets long, not the {request.Length} of the request!";
                 Response      = null;
                 return NTPv5RequestOutcome.TooLong;
+            }
+
+            if (signingKey is not null)
+            {
+
+                var first          = Response;
+                var key            = signingKey;
+                var length         = request.Length;
+
+                SecondResponse     = () => NTPv5SignedResponse.SecondResponse(first, prefixLength, key, length);
+
             }
 
             return NTPv5RequestOutcome.Answered;

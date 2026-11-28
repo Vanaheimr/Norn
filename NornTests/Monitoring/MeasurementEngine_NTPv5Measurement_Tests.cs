@@ -82,8 +82,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         #region TheEndpoint_OffersItsVersionsInTheirOrder()
 
         /// <summary>
-        /// The versions become next protocols in their order, NTPv4 alone by default, where
-        /// signed responses are asked for, and where no version this engine speaks is named;
+        /// The versions become next protocols in their order, NTPv4 alone by default and
+        /// where no version this engine speaks is named, and signed responses change nothing;
         /// after a key exchange the first version agreed to is the one asked in.
         /// </summary>
         [Test]
@@ -104,11 +104,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(v5First.  NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0x8001, 0 }));
                 Assert.That(v4First.  NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0, 0x8001 }));
                 Assert.That(v5Only.   NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0x8001 }));
-                Assert.That(signed.   NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0 }),  "a signed response is an extension of NTPv4");
+                Assert.That(signed.   NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0x8001, 0 }), "signed responses are asked for in NTPv5 as well");
                 Assert.That(strange.  NextProtocolsOffered,  Is.EqualTo(new UInt16[] { 0 }));
 
                 Assert.That(v5First.OffersNTPv5,    Is.True);
-                Assert.That(signed. OffersNTPv5,    Is.False);
+                Assert.That(signed. OffersNTPv5,    Is.True);
 
                 Assert.That(v5First.NTPVersionAfter([ 0, 0x8001 ]),  Is.EqualTo((Byte) 5));
                 Assert.That(v4First.NTPVersionAfter([ 0, 0x8001 ]),  Is.EqualTo((Byte) 4));

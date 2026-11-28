@@ -119,6 +119,7 @@ implementation, which is what chrony and ntpd-rs do anyway.
 | § 8, § 11 | Monitoring: measuring a server in NTPv5 under NTS, where its endpoint names NTPv5 among its `NTPVersions` and the key exchange agreed to it first | [`MeasurementEngine.NTPv5.cs`](../Monitoring/MeasurementEngine.NTPv5.cs), [`NTSServerEndpoint.cs`](../Monitoring/NTSServerEndpoint.cs), `NTSClient.OfferedNextProtocols` |
 | § 7.5 | Time Sources, answered only where the server was given its sources | [`NTPv5TimeSources.cs`](NTPv5TimeSources.cs) |
 | § 7.10 | Secondary Receive Timestamp, in UTC and in the timescales the server was given an offset for | [`NTPv5ExtensionField.Timestamps.cs`](NTPv5ExtensionField.Timestamps.cs), [`NTPv5Responder.cs`](NTPv5Responder.cs) |
+| (§ 7, § 11) | Signed responses of the white paper "Secure Time Synchronization" § 2.3, no part of the draft: the fields of NTPv4 in the framing of § 7, the room for the signature reserved in the request, and a second response as long as the request, signed over everything up to the end of its NTS authenticator | [`NTPv5SignedResponse.cs`](NTPv5SignedResponse.cs), [`NTPv5Responder.cs`](NTPv5Responder.cs), `NTSClient.QueryNTPv5` |
 | § 7.3 | MAC (AES-CMAC after RFC 8573, 32-bit key ID) | ToDo, some time in the future: of little use beside NTS, and Norn has no symmetric keys to take it from |
 
 The [NTS conformance suite](https://github.com/Vanaheimr/NTSConformanceTests) tests these
