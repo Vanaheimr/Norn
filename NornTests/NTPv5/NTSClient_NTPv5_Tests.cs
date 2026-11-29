@@ -126,8 +126,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client = ClientOf(server!.UDPPort, Interleaved: new NTPv5InterleavedAssociation());
 
-            var first  = await client.QueryNTPv5();
-            var second = await client.QueryNTPv5();
+            var sentBefore = server.Metrics.NTPv5ResponsesSent;
+            var first      = await client.QueryNTPv5();
+
+            // The server takes the transmit timestamp after it has sent its response, so a
+            // second request can arrive before it is there - and is then answered in the basic
+            // mode. Asked once the first response is counted, the timestamp is there.
+            await Settled.Until(() => server.Metrics.NTPv5ResponsesSent, sent => sent - sentBefore >= 1);
+
+            var second     = await client.QueryNTPv5();
 
             Assert.That(first.Success,  Is.True, first.ErrorMessage);
             Assert.That(second.Success, Is.True, second.ErrorMessage);
@@ -420,6 +427,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             Assert.That((await plain.       QueryNTPv5()).Success, Is.True);
             Assert.That((await interleaving.QueryNTPv5()).Success, Is.True);
+
+            // The second request of the interleaved association is answered in the interleaved
+            // mode only once the server has taken the transmit timestamp of the first response,
+            // after it was sent and before it was counted.
+            await Settled.Until(() => server.Metrics.NTPv5ResponsesSent, sent => sent - before.NTPv5ResponsesSent >= 2);
+
             Assert.That((await interleaving.QueryNTPv5()).Success, Is.True);
             Assert.That((await secured.     QueryNTPv5(NTSKEResponse: ke.Response)).Success, Is.True);
             Assert.That((await plain.       QueryTime()).Success, Is.True, "NTPv4, counted apart");
