@@ -124,11 +124,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         private readonly         System.Net.IPAddress                     listenIPAddress;
 
-        private                  Socket?                                  tcpSocket;
-        private                  Socket?                                  udpSocket;
+        private                  Socket[]                                 tcpSockets     = [];
+        private                  Socket[]                                 udpSockets     = [];
         private                  CancellationTokenSource?                 cts;
-        private                  Task?                                    tcpLoopTask;
-        private                  Task?                                    udpLoopTask;
+        private                  Task[]                                   tcpLoopTasks   = [];
+        private                  Task[]                                   udpLoopTasks   = [];
         private                  Socket?                                  ntpOverTLSSocket;
         private                  Task?                                    ntpOverTLSLoopTask;
         private readonly         SemaphoreSlim                            ntpOverTLSConnectionSemaphore;
@@ -332,6 +332,26 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// Whether an IPv6 listener socket should also accept IPv4 traffic.
         /// </summary>
         public Boolean               EnableDualStack               { get; }
+
+        /// <summary>
+        /// The UDP sockets somebody else bound - systemd, for a .socket unit - that NTP is
+        /// answered on instead of binding <see cref="UDPPort"/>; none where it binds its own.
+        /// </summary>
+        /// <remarks>
+        /// They stay the caller's: a shutdown ends what waits on them and does not close them,
+        /// so that a server made after this one answers on them again.
+        /// </remarks>
+        public IReadOnlyList<Socket>  InheritedNTPSockets          { get; }
+
+        /// <summary>
+        /// The listening TCP sockets somebody else bound - systemd, for a .socket unit - that
+        /// NTS-KE over TLS is accepted on instead of binding <see cref="TCPPort"/>; none where
+        /// it binds its own.
+        /// </summary>
+        /// <remarks>
+        /// They stay the caller's, as <see cref="InheritedNTPSockets"/> do.
+        /// </remarks>
+        public IReadOnlyList<Socket>  InheritedNTSKESockets        { get; }
 
         /// <summary>
         /// The clock this server reads and reports.
@@ -664,6 +684,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="NTPOverSSH">Whether the SSH listener offers NTP over SSH as well, the subsystem <see cref="NTP.NTPOverSSH.SubsystemName"/> (default: no).</param>
         /// <param name="NTPOverSSHIdleTimeout">How long an NTP channel may be idle (default and least: <see cref="NTP.NTPOverSSH.MinIdleTimeout"/>).</param>
         /// <param name="MaxNTPOverSSHChannelsPerConnection">How many NTP channels one SSH connection may have open (default: 2).</param>
+        /// <param name="InheritedNTPSockets">UDP sockets somebody else bound - systemd, for a .socket unit - to answer NTP on instead of binding <paramref name="NTSPort"/>; they are never closed here (default: none).</param>
+        /// <param name="InheritedNTSKESockets">Listening TCP sockets somebody else bound to accept NTS-KE over TLS on instead of binding <paramref name="NTSKEPort"/>; they are never closed here (default: none).</param>
         public NTSServer(I18NString?        Description    = null,
                          IPPort?            NTSKEPort      = null,
                          IPPort?            NTSPort        = null,
@@ -709,8 +731,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                          TimeSpan?                 NTPOverTLSIdleTimeout  = null,
                          Boolean                   NTPOverSSH             = false,
                          TimeSpan?                 NTPOverSSHIdleTimeout  = null,
-                         Int32?                    MaxNTPOverSSHChannelsPerConnection = null)
+                         Int32?                    MaxNTPOverSSHChannelsPerConnection = null,
+                         IEnumerable<Socket>?      InheritedNTPSockets    = null,
+                         IEnumerable<Socket>?      InheritedNTSKESockets  = null)
         {
+
+            var inheritedNTPSockets   = InheritedNTPSockets?.  Distinct().ToArray() ?? [];
+            var inheritedNTSKESockets = InheritedNTSKESockets?.Distinct().ToArray() ?? [];
+
+            if (inheritedNTPSockets.Any(socket => socket.SocketType != SocketType.Dgram || socket.ProtocolType != ProtocolType.Udp))
+                throw new ArgumentException("NTP is answered on UDP sockets alone.",
+                                            nameof(InheritedNTPSockets));
+
+            if (inheritedNTSKESockets.Any(socket => socket.SocketType != SocketType.Stream || socket.ProtocolType != ProtocolType.Tcp))
+                throw new ArgumentException("NTS-KE is accepted on TCP sockets alone.",
+                                            nameof(InheritedNTSKESockets));
 
             if (NTPOverTLSClientCertificateValidator is not null && !NTPOverTLSPort.HasValue)
                 throw new ArgumentException("A validator of NTP-over-TLS client certificates needs an NTP-over-TLS port to judge them on.",
@@ -780,6 +815,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             this.ListenIPAddress              = ListenIPAddress              ?? IPv4Address.Any;
             this.listenIPAddress              = this.ListenIPAddress.ToDotNet();
             this.EnableDualStack              = EnableDualStack;
+            this.InheritedNTPSockets          = inheritedNTPSockets;
+            this.InheritedNTSKESockets        = inheritedNTSKESockets;
             this.masterKeysFilePath           = MasterKeysFilePath;
             this.MasterKeyLifetime            = MasterKeyLifetime            ?? TimeSpan.FromDays(1);
             this.MasterKeyRotationGracePeriod = MasterKeyRotationGracePeriod ?? TimeSpan.FromDays(7);
@@ -920,17 +957,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         #endregion
 
-        #region (private) AnyRemoteEndPoint()
+        #region (private) AnyRemoteEndPoint(Socket)
 
         /// <summary>
         /// The wildcard endpoint used as the template for receiving a datagram.
         ///
         /// It has to match the listening socket's address family: the socket layer rejects a
         /// mismatch outright, so an IPv4 wildcard against an IPv6 listener breaks every receive.
+        /// The socket's own family, and not that of the address to listen on: a socket somebody
+        /// else bound may be of the other one.
         /// </summary>
-        private IPEndPoint AnyRemoteEndPoint()
+        private static IPEndPoint AnyRemoteEndPoint(Socket Socket)
 
-            => new (listenIPAddress.AddressFamily == AddressFamily.InterNetworkV6
+            => new (Socket.AddressFamily == AddressFamily.InterNetworkV6
                         ? System.Net.IPAddress.IPv6Any
                         : System.Net.IPAddress.Any,
                     0);
@@ -2246,219 +2285,27 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
 
-            if (udpSocket is not null || tcpSocket is not null || ntpOverTLSSocket is not null)
+            if (cts is not null)
                 return;
 
-            cts       = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            cts        = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+            var token  = cts.Token;
 
             #region Start NTP/NTS UDP server
 
-            udpSocket = CreateSocket(SocketType.Dgram, ProtocolType.Udp);
+            // The sockets somebody else bound - systemd, for a .socket unit - where there are
+            // any, answered on as they are; otherwise one of its own.
+            udpSockets    = InheritedNTPSockets.Count > 0
+                                ? [ .. InheritedNTPSockets ]
+                                : [ Bound(SocketType.Dgram, ProtocolType.Udp, UDPPort) ];
 
-            udpSocket.Bind(
-                new IPEndPoint(
-                    listenIPAddress,
-                    UDPPort.ToUInt16()
-                )
-            );
+            DebugX.Log(InheritedNTPSockets.Count > 0
+                           ? $"NTP Server answers on {udpSockets.Length} socket(s) it was handed: {String.Join(", ", udpSockets.Select(socket => socket.LocalEndPoint))}/UDP"
+                           : $"NTP Server started on port {UDPPort}/UDP");
 
-            DebugX.Log($"NTP Server started on port {UDPPort}/UDP");
-
-            // Fire-and-forget task that handles incoming NTP in a loop
-            udpLoopTask = Task.Run(async () => {
-
-                try
-                {
-
-                    // One buffer to receive into, for as long as the loop runs: a datagram
-                    // is received, looked at and - if it is to be answered - copied out in
-                    // its own length before the next one is received. There used to be a
-                    // new buffer of this size for every datagram, cut down to the datagram
-                    // by a second allocation and a copy.
-                    var buffer = new Byte[BufferSize];
-
-                    while (!cts.Token.IsCancellationRequested)
-                    {
-
-                        var remoteEP        = AnyRemoteEndPoint();
-
-                        SocketReceiveFromResult udpPacket;
-
-                        try
-                        {
-                            udpPacket       = await udpSocket.ReceiveFromAsync(
-                                                        new ArraySegment<Byte>(buffer),
-                                                        SocketFlags.None,
-                                                        remoteEP,
-                                                        cts.Token
-                                                    );
-                        }
-                        catch (SocketException e) when (!cts.Token.IsCancellationRequested)
-                        {
-                            // A datagram socket reports the fate of an earlier answer here: an
-                            // ICMP "port unreachable" for a client that has already closed its
-                            // socket arrives as ConnectionReset on Windows. That is news about
-                            // one client and must not end the service for all the others.
-                            System.Threading.Interlocked.Increment(ref ntpRequestFailures);
-                            DebugX.Log($"Receiving an NTP request failed: {e.SocketErrorCode}");
-                            continue;
-                        }
-
-                        // Read here and nowhere later. Everything after this point — parsing,
-                        // unsealing the cookie, verifying the authenticator, queueing onto a
-                        // worker — happens after the packet arrived, and a receive timestamp
-                        // taken at the end of all that reports this server as slower than it is.
-                        // RFC 5905 § 8 wants the timestamp at the end of reception; this is as
-                        // close as a user-space socket gets.
-                        // One reading, twice: NTPv5 also says which era it is, and an era read
-                        // from the clock a moment later can be the next one.
-                        var receivedAtTime  = TimeProvider.GetUtcNow().UtcDateTime;
-                        var receivedAt      = NTPPacket.GetCurrentNTPTimestamp(receivedAtTime);
-                        var receivedAtTicks = TimeProvider.GetTimestamp();
-
-                        System.Threading.Interlocked.Increment(ref ntpRequestsReceived);
-
-                        // Local copy to pass into the Task
-                        var udpPacketLocal  = udpPacket;
-
-
-                        // RFC 8633 § 5.1: an address that may not query this server learns
-                        // nothing from it, not even that it is there - so no kiss, only silence.
-                        // Before the rate limiter, which would otherwise keep state for it.
-                        if (!AccessList.IsEveryone &&
-                            !AccessList.Allows((udpPacketLocal.RemoteEndPoint as IPEndPoint)?.Address))
-                        {
-                            System.Threading.Interlocked.Increment(ref ntpRequestsDenied);
-                            continue;
-                        }
-
-
-                        // Only a client request (mode 3) is answered (RFC 5905 § 9.2). Answering
-                        // anything else lets a single forged datagram bounce between two servers
-                        // forever: a server's answer (mode 4) arriving here would be answered,
-                        // and that answer answered in turn.
-                        if (udpPacketLocal.ReceivedBytes < 48 ||
-                            (buffer[0] & 0x07) != 3)
-                        {
-                            System.Threading.Interlocked.Increment(ref ntpRequestsInvalid);
-                            continue;
-                        }
-
-                        // RFC 8633 § 5.4, and deliberately the first thing done with an allowed
-                        // datagram: the point of a rate limit is to not spend work on the traffic
-                        // it refuses, and the expensive work here — unsealing a cookie, verifying
-                        // an authenticator — is all downstream of the parse below.
-                        if (RateLimiter is not null &&
-                            udpPacketLocal.RemoteEndPoint is IPEndPoint limitedEndPoint)
-                        {
-
-                            var decision = RateLimiter.Check(limitedEndPoint.Address);
-
-                            if (decision != RateLimitDecision.Answer)
-                            {
-
-                                System.Threading.Interlocked.Increment(ref ntpRequestsRateLimited);
-
-                                if (decision == RateLimitDecision.KissOfDeath &&
-                                    TryBuildRateKiss(buffer,
-                                                     udpPacketLocal.ReceivedBytes,
-                                                     out var kissOfDeath))
-                                {
-
-                                    try
-                                    {
-
-                                        await udpSocket.SendToAsync(
-                                                  new ArraySegment<Byte>(kissOfDeath),
-                                                  SocketFlags.None,
-                                                  udpPacketLocal.RemoteEndPoint,
-                                                  cts.Token
-                                              );
-
-                                        System.Threading.Interlocked.Increment(ref ntpKissesOfDeathSent);
-
-                                    }
-                                    catch (SocketException e) when (!cts.Token.IsCancellationRequested)
-                                    {
-                                        // An address that cannot be reached is that client's
-                                        // problem, and must not end the receive loop.
-                                        DebugX.Log($"Sending a kiss-o'-death to {udpPacketLocal.RemoteEndPoint} failed: {e.SocketErrorCode}");
-                                    }
-
-                                }
-
-                                continue;
-
-                            }
-
-                        }
-
-
-                        if (!await ntpRequestSemaphore.WaitAsync(0, cts.Token).ConfigureAwait(false))
-                        {
-                            System.Threading.Interlocked.Increment(ref ntpRequestsRejected);
-                            DebugX.Log($"Dropping NTP request from {udpPacketLocal.RemoteEndPoint}: too many concurrent requests.");
-                            continue;
-                        }
-
-                        // The datagram itself, and no more: the worker keeps it, and the
-                        // buffer is about to receive the next one. Capture the socket locally
-                        // so shutdown clearing the field cannot cause a NullReferenceException
-                        // in an in-flight worker, and do not pass cts.Token to Task.Run so the
-                        // finally block always releases the semaphore permit.
-                        var datagram       = buffer.AsSpan(0, udpPacketLocal.ReceivedBytes).ToArray();
-                        var activeSocket   = udpSocket;
-
-                        _ = Task.Run(async () => {
-
-                            try
-                            {
-
-                                if (activeSocket is null)
-                                    return;
-
-                                // The answers go where the request came from.
-                                var remoteEndPoint = udpPacketLocal.RemoteEndPoint;
-
-                                await AnswerNTPRequestAsync(datagram,
-                                                            receivedAt,
-                                                            receivedAtTime,
-                                                            receivedAtTicks,
-                                                            remoteEndPoint,
-                                                            (response, ct) => activeSocket.SendToAsync(new ArraySegment<Byte>(response),
-                                                                                                       SocketFlags.None,
-                                                                                                       remoteEndPoint,
-                                                                                                       ct).AsTask(),
-                                                            OverSSH: false,
-                                                            cts.Token).ConfigureAwait(false);
-                            }
-                            catch (Exception e)
-                            {
-                                System.Threading.Interlocked.Increment(ref ntpRequestFailures);
-                                DebugX.Log($"Exception while processing a NTP request: {e}");
-                            }
-                            finally
-                            {
-                                try { ntpRequestSemaphore.Release(); } catch (ObjectDisposedException) { }
-                            }
-
-                        });
-
-                    }
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Will be thrown when the UDP client is closed during shutdown.
-                }
-                catch (Exception ex)
-                {
-                    DebugX.Log($"Exception: {ex}");
-                }
-
-                try { udpSocket?.Close(); } catch { }
-                udpSocket = null;
-
-            }, cts.Token);
+            // Fire-and-forget tasks that handle incoming NTP in a loop, one for each socket
+            udpLoopTasks  = [ .. udpSockets.Select(socket => Task.Run(() => ReceiveNTPRequests(socket, token), token)) ];
 
             #endregion
 
@@ -2468,241 +2315,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             if (NTSKEOverTLS)
             {
 
-                tcpSocket = CreateSocket(SocketType.Stream, ProtocolType.Tcp);
+                tcpSockets    = InheritedNTSKESockets.Count > 0
+                                    ? [ .. InheritedNTSKESockets ]
+                                    : [ Bound(SocketType.Stream, ProtocolType.Tcp, TCPPort) ];
 
-                tcpSocket.Bind(
-                    new IPEndPoint(
-                        listenIPAddress,
-                        TCPPort.ToUInt16()
-                    )
-                );
-
-                tcpSocket.Listen(backlog: Math.Max(64, MaxConcurrentNTSKEConnections));
-
-                DebugX.Log($"NTP/NTS-KE Server started on port {TCPPort}/TCP");
+                DebugX.Log(InheritedNTSKESockets.Count > 0
+                               ? $"NTP/NTS-KE Server accepts on {tcpSockets.Length} socket(s) it was handed: {String.Join(", ", tcpSockets.Select(socket => socket.LocalEndPoint))}/TCP"
+                               : $"NTP/NTS-KE Server started on port {TCPPort}/TCP");
 
                 // telnet 127.0.0.1:4460
                 // openssl s_client -connect 127.0.0.1:4460
                 // openssl s_client -connect 127.0.0.1:4460 -showcerts
                 // openssl s_client -connect 127.0.0.1:4460 -verify 0
 
-                // Fire-and-forget loop that Accepts new sockets
-                tcpLoopTask = Task.Run(async () => {
-
-                    try
-                    {
-                        while (!cts.Token.IsCancellationRequested)
-                        {
-
-                            Socket clientSocket;
-
-                            try
-                            {
-                                clientSocket = await tcpSocket.AcceptAsync(cts.Token);
-                            }
-                            catch (SocketException e) when (!cts.Token.IsCancellationRequested)
-                            {
-                                // A connection that was reset while it waited in the backlog is
-                                // reported here, and is no reason to stop accepting the next one.
-                                DebugX.Log($"Accepting an NTS-KE connection failed: {e.SocketErrorCode}");
-                                continue;
-                            }
-
-                            if (clientSocket == null)
-                                continue;
-
-                            System.Threading.Interlocked.Increment(ref ntskeConnectionsAccepted);
-
-                            // RFC 8633 § 5.1, before the TLS handshake: an address that may not query
-                            // this server is not shown its certificate either.
-                            if (!AccessList.IsEveryone &&
-                                !AccessList.Allows((clientSocket.RemoteEndPoint as IPEndPoint)?.Address))
-                            {
-                                System.Threading.Interlocked.Increment(ref ntskeConnectionsDenied);
-                                clientSocket.Close();
-                                continue;
-                            }
-
-                            // Before the shared limit, so that one client at its own limit
-                            // does not take a slot from everybody else on top of it.
-                            var ntskeClient = (clientSocket.RemoteEndPoint as IPEndPoint)?.Address is System.Net.IPAddress remoteAddress
-                                                  ? NTPRateLimiter.ClientOf(remoteAddress, NTPRateLimiter.DefaultIPv6PrefixLength)
-                                                  : null;
-
-                            if (ntskeClient is not null &&
-                                ntskeConnectionsPerClient.AddOrUpdate(ntskeClient, 1, (_, open) => open + 1) > MaxNTSKEConnectionsPerClient)
-                            {
-                                ReleaseNTSKEClient(ntskeClient);
-                                System.Threading.Interlocked.Increment(ref ntskeConnectionsRejected);
-                                DebugX.Log($"Closing NTS-KE connection from {clientSocket.RemoteEndPoint}: too many concurrent connections from this client.");
-                                clientSocket.Close();
-                                continue;
-                            }
-
-                            if (!await ntskeConnectionSemaphore.WaitAsync(0, cts.Token).ConfigureAwait(false))
-                            {
-                                ReleaseNTSKEClient(ntskeClient);
-                                System.Threading.Interlocked.Increment(ref ntskeConnectionsRejected);
-                                DebugX.Log($"Closing NTS-KE connection from {clientSocket.RemoteEndPoint}: too many concurrent connections.");
-                                clientSocket.Close();
-                                continue;
-                            }
-
-                            _ = Task.Run(async () => {
-
-                                try
-                                {
-
-                                    using var networkStream  = new NetworkStream    (clientSocket, ownsSocket: false);
-                                    using var requestCTS     = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                                    requestCTS.CancelAfter(NTSKEHandshakeTimeout + NTSKERequestTimeout);
-                                    var tlsServerProtocol    = new TlsServerProtocol(networkStream);
-                                    // Read once: a RenewTLSIdentity in between must not hand this
-                                    // connection the certificate of one identity and the key of another.
-                                    var identity             = tlsIdentity;
-                                    var tlsServer            = new NTSKE_TLSService (
-                                                                   identity.ShownCertificate,
-                                                                   identity.ShownPrivateKey,
-                                                                   identity.SubjectName,
-                                                                   TimeProvider,
-                                                                   identity.CertificateChain
-                                                               );
-
-                                    // The handshake of this TLS library blocks its thread until the
-                                    // client has said everything it has to say. On a thread of its
-                                    // own, then, and not on one borrowed from the pool: the pool is
-                                    // what answers NTP requests, and it grows by a thread or two a
-                                    // second, so a few dozen clients stalling here would otherwise
-                                    // delay every NTP answer, and with it the timestamps in them.
-                                    await Task.Factory.StartNew(
-                                              () => tlsServerProtocol.Accept(tlsServer),
-                                              requestCTS.Token,
-                                              TaskCreationOptions.LongRunning,
-                                              TaskScheduler.Default
-                                          ).WaitAsync(NTSKEHandshakeTimeout, requestCTS.Token).
-                                            ConfigureAwait(false);
-
-
-
-                                    // A generous socket-level backstop, so a client that stalls
-                                    // mid-TLS-record cannot hold this connection and its semaphore
-                                    // slot indefinitely. Passing the socket to the reader means the
-                                    // normal case never reaches it: the reader waits for the socket
-                                    // to become readable and only then descends into the TLS stream,
-                                    // so a truncated request expires with the TLS connection still
-                                    // healthy and the Error record below can actually be written.
-                                    // Bound blocking writes (e.g. a peer advertising a zero TCP window)
-                                    // as well as reads, so a stalled peer cannot hold a worker thread
-                                    // and a semaphore slot past the request budget.
-                                    clientSocket.ReceiveTimeout = (Int32) Math.Min(Int32.MaxValue, (NTSKERequestTimeout + TimeSpan.FromSeconds(5)).TotalMilliseconds);
-                                    clientSocket.SendTimeout    = (Int32) Math.Min(Int32.MaxValue, Math.Max(1000, NTSKERequestTimeout.TotalMilliseconds));
-
-                                    var (requestBytes, errorMessage) = await NTSKEMessageReader.ReadAsync(
-                                                                            tlsServerProtocol.Stream,
-                                                                            NTSKERequestTimeout,
-                                                                            MaxNTSKERequestSize,
-                                                                            requestCTS.Token,
-                                                                            clientSocket,
-                                                                            BlockingReadsOnOwnThread: true
-                                                                        ).ConfigureAwait(false);
-
-                                    // Whatever happens from here, the client is told why. RFC 8915
-                                    // § 4.1.3 requires an Error record; closing the connection in
-                                    // silence leaves a client unable to tell a rejected request
-                                    // from a network fault, and unable to learn what to change.
-                                    IEnumerable<NTSKE_Record> ntsKERecords;
-
-                                    if (requestBytes is null)
-                                    {
-                                        // § 4.1.3 code 1 covers both a malformed request and one
-                                        // that never arrived complete before the timeout.
-                                        System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
-                                        DebugX.Log($"Invalid NTS-KE request: {errorMessage}");
-                                        ntsKERecords = BuildNTSKEErrorRecords(NTSKEErrorCodes.BadRequest);
-                                    }
-
-                                    else if (!NTSKE_Record.TryParse(requestBytes, out var ntsKERequest, out var errorResponse))
-                                    {
-                                        System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
-                                        DebugX.Log($"Invalid NTS-KE request: {errorResponse}");
-                                        ntsKERecords = BuildNTSKEErrorRecords(NTSKEErrorCodes.BadRequest);
-                                    }
-
-                                    else
-                                    {
-
-                                        var negotiation = NegotiateNTSKE(ntsKERequest);
-
-                                        if (negotiation.ErrorCode.HasValue)
-                                        {
-                                            System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
-                                            DebugX.Log($"Refusing NTS-KE request with error {(UInt16) negotiation.ErrorCode.Value}: {negotiation.Reason}");
-                                            ntsKERecords = BuildNTSKEErrorRecords(negotiation.ErrorCode.Value);
-                                        }
-
-                                        else
-                                        {
-
-                                            // Derived here rather than at handshake time, because
-                                            // RFC 8915 § 5.1 puts the negotiated algorithm into the
-                                            // exporter context and its key length decides how much
-                                            // to ask for — neither is known until the line above.
-                                            var (c2sKey, s2cKey) = tlsServer.KeysFor(
-                                                                       negotiation.AEADAlgorithm ?? NTSAEAD.Default,
-                                                                       negotiation.CompliantAES128GCMSIVExporterContext,
-                                                                       negotiation.NextProtocol ?? NextProtocolNTPv4
-                                                                   );
-
-                                            ntsKERecords = BuildNTSKEResponseRecords(
-                                                               negotiation,
-                                                               ntsKERequest,
-                                                               c2sKey,
-                                                               s2cKey
-                                                           );
-
-                                        }
-
-                                    }
-
-                                    await tlsServerProtocol.Stream.WriteAsync(ntsKERecords.ToByteArray(), requestCTS.Token).
-                                                                      ConfigureAwait(false);
-                                    await tlsServerProtocol.Stream.FlushAsync(requestCTS.Token).
-                                                                      ConfigureAwait(false);
-                                    System.Threading.Interlocked.Increment(ref ntskeResponsesSent);
-
-                                    tlsServerProtocol.Close();
-
-                                }
-                                catch (Exception ex)
-                                {
-                                    System.Threading.Interlocked.Increment(ref ntskeHandshakeFailures);
-                                    DebugX.Log($"TLS handshake/IO failed: {ex.Message}");
-                                }
-                                finally
-                                {
-                                    try { clientSocket.Shutdown(SocketShutdown.Both); } catch { }
-                                    clientSocket.Close();
-                                    try { ntskeConnectionSemaphore.Release(); } catch (ObjectDisposedException) { }
-                                    ReleaseNTSKEClient(ntskeClient);
-                                }
-
-                            });
-
-                        }
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // normal on shutdown
-                    }
-                    catch (Exception ex)
-                    {
-                        DebugX.Log($"Exception in TLS Accept loop: {ex}");
-                    }
-
-                    try { tcpSocket?.Close(); } catch { }
-                    tcpSocket = null;
-
-                }, cts.Token);
+                // Fire-and-forget loops that accept new sockets, one for each socket listened on
+                tcpLoopTasks  = [ .. tcpSockets.Select(socket => Task.Run(() => AcceptNTSKEConnections(socket, token), token)) ];
 
             }
 
@@ -2778,6 +2405,504 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         #endregion
 
+
+        #region (private) Bound(SocketType, ProtocolType, Port)
+
+        /// <summary>
+        /// A socket of its own on the given port, bound to the address to listen on - and
+        /// listening, for TCP.
+        /// </summary>
+        private Socket Bound(SocketType    SocketType,
+                             ProtocolType  ProtocolType,
+                             IPPort        Port)
+        {
+
+            var socket = CreateSocket(SocketType, ProtocolType);
+
+            try
+            {
+
+                socket.Bind(
+                    new IPEndPoint(
+                        listenIPAddress,
+                        Port.ToUInt16()
+                    )
+                );
+
+                if (SocketType == SocketType.Stream)
+                    socket.Listen(backlog: Math.Max(64, MaxConcurrentNTSKEConnections));
+
+                return socket;
+
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+
+        }
+
+        #endregion
+
+        #region (private) IsInherited(Socket)
+
+        /// <summary>
+        /// Whether the given socket is one somebody else bound and handed to this server: never
+        /// closed here, so that the next server made answers on it again.
+        /// </summary>
+        private Boolean IsInherited(Socket Socket)
+
+            => InheritedNTPSockets.  Contains(Socket) ||
+               InheritedNTSKESockets.Contains(Socket);
+
+        #endregion
+
+        #region (private) ReceiveNTPRequests(Socket, Token)
+
+        /// <summary>
+        /// Receive the NTP requests of the given UDP socket and answer them, until the token
+        /// is cancelled.
+        /// </summary>
+        private async Task ReceiveNTPRequests(Socket             Socket,
+                                              CancellationToken  Token)
+        {
+
+            try
+            {
+
+                // One buffer to receive into, for as long as the loop runs: a datagram
+                // is received, looked at and - if it is to be answered - copied out in
+                // its own length before the next one is received. There used to be a
+                // new buffer of this size for every datagram, cut down to the datagram
+                // by a second allocation and a copy.
+                var buffer = new Byte[BufferSize];
+
+                while (!Token.IsCancellationRequested)
+                {
+
+                    var remoteEP        = AnyRemoteEndPoint(Socket);
+
+                    SocketReceiveFromResult udpPacket;
+
+                    try
+                    {
+                        udpPacket       = await Socket.ReceiveFromAsync(
+                                                    new ArraySegment<Byte>(buffer),
+                                                    SocketFlags.None,
+                                                    remoteEP,
+                                                    Token
+                                                );
+                    }
+                    catch (SocketException e) when (!Token.IsCancellationRequested)
+                    {
+                        // A datagram socket reports the fate of an earlier answer here: an
+                        // ICMP "port unreachable" for a client that has already closed its
+                        // socket arrives as ConnectionReset on Windows. That is news about
+                        // one client and must not end the service for all the others.
+                        System.Threading.Interlocked.Increment(ref ntpRequestFailures);
+                        DebugX.Log($"Receiving an NTP request failed: {e.SocketErrorCode}");
+                        continue;
+                    }
+
+                    // Read here and nowhere later. Everything after this point — parsing,
+                    // unsealing the cookie, verifying the authenticator, queueing onto a
+                    // worker — happens after the packet arrived, and a receive timestamp
+                    // taken at the end of all that reports this server as slower than it is.
+                    // RFC 5905 § 8 wants the timestamp at the end of reception; this is as
+                    // close as a user-space socket gets.
+                    // One reading, twice: NTPv5 also says which era it is, and an era read
+                    // from the clock a moment later can be the next one.
+                    var receivedAtTime  = TimeProvider.GetUtcNow().UtcDateTime;
+                    var receivedAt      = NTPPacket.GetCurrentNTPTimestamp(receivedAtTime);
+                    var receivedAtTicks = TimeProvider.GetTimestamp();
+
+                    System.Threading.Interlocked.Increment(ref ntpRequestsReceived);
+
+                    // Local copy to pass into the Task
+                    var udpPacketLocal  = udpPacket;
+
+
+                    // RFC 8633 § 5.1: an address that may not query this server learns
+                    // nothing from it, not even that it is there - so no kiss, only silence.
+                    // Before the rate limiter, which would otherwise keep state for it.
+                    if (!AccessList.IsEveryone &&
+                        !AccessList.Allows((udpPacketLocal.RemoteEndPoint as IPEndPoint)?.Address))
+                    {
+                        System.Threading.Interlocked.Increment(ref ntpRequestsDenied);
+                        continue;
+                    }
+
+
+                    // Only a client request (mode 3) is answered (RFC 5905 § 9.2). Answering
+                    // anything else lets a single forged datagram bounce between two servers
+                    // forever: a server's answer (mode 4) arriving here would be answered,
+                    // and that answer answered in turn.
+                    if (udpPacketLocal.ReceivedBytes < 48 ||
+                        (buffer[0] & 0x07) != 3)
+                    {
+                        System.Threading.Interlocked.Increment(ref ntpRequestsInvalid);
+                        continue;
+                    }
+
+                    // RFC 8633 § 5.4, and deliberately the first thing done with an allowed
+                    // datagram: the point of a rate limit is to not spend work on the traffic
+                    // it refuses, and the expensive work here — unsealing a cookie, verifying
+                    // an authenticator — is all downstream of the parse below.
+                    if (RateLimiter is not null &&
+                        udpPacketLocal.RemoteEndPoint is IPEndPoint limitedEndPoint)
+                    {
+
+                        var decision = RateLimiter.Check(limitedEndPoint.Address);
+
+                        if (decision != RateLimitDecision.Answer)
+                        {
+
+                            System.Threading.Interlocked.Increment(ref ntpRequestsRateLimited);
+
+                            if (decision == RateLimitDecision.KissOfDeath &&
+                                TryBuildRateKiss(buffer,
+                                                 udpPacketLocal.ReceivedBytes,
+                                                 out var kissOfDeath))
+                            {
+
+                                try
+                                {
+
+                                    await Socket.SendToAsync(
+                                              new ArraySegment<Byte>(kissOfDeath),
+                                              SocketFlags.None,
+                                              udpPacketLocal.RemoteEndPoint,
+                                              Token
+                                          );
+
+                                    System.Threading.Interlocked.Increment(ref ntpKissesOfDeathSent);
+
+                                }
+                                catch (SocketException e) when (!Token.IsCancellationRequested)
+                                {
+                                    // An address that cannot be reached is that client's
+                                    // problem, and must not end the receive loop.
+                                    DebugX.Log($"Sending a kiss-o'-death to {udpPacketLocal.RemoteEndPoint} failed: {e.SocketErrorCode}");
+                                }
+
+                            }
+
+                            continue;
+
+                        }
+
+                    }
+
+
+                    if (!await ntpRequestSemaphore.WaitAsync(0, Token).ConfigureAwait(false))
+                    {
+                        System.Threading.Interlocked.Increment(ref ntpRequestsRejected);
+                        DebugX.Log($"Dropping NTP request from {udpPacketLocal.RemoteEndPoint}: too many concurrent requests.");
+                        continue;
+                    }
+
+                    // The datagram itself, and no more: the worker keeps it, and the
+                    // buffer is about to receive the next one. Capture the socket locally
+                    // so shutdown clearing the field cannot cause a NullReferenceException
+                    // in an in-flight worker, and do not pass Token to Task.Run so the
+                    // finally block always releases the semaphore permit.
+                    var datagram       = buffer.AsSpan(0, udpPacketLocal.ReceivedBytes).ToArray();
+                    var activeSocket   = Socket;
+
+                    _ = Task.Run(async () => {
+
+                        try
+                        {
+
+                            if (activeSocket is null)
+                                return;
+
+                            // The answers go where the request came from.
+                            var remoteEndPoint = udpPacketLocal.RemoteEndPoint;
+
+                            await AnswerNTPRequestAsync(datagram,
+                                                        receivedAt,
+                                                        receivedAtTime,
+                                                        receivedAtTicks,
+                                                        remoteEndPoint,
+                                                        (response, ct) => activeSocket.SendToAsync(new ArraySegment<Byte>(response),
+                                                                                                   SocketFlags.None,
+                                                                                                   remoteEndPoint,
+                                                                                                   ct).AsTask(),
+                                                        OverSSH: false,
+                                                        Token).ConfigureAwait(false);
+                        }
+                        catch (Exception e)
+                        {
+                            System.Threading.Interlocked.Increment(ref ntpRequestFailures);
+                            DebugX.Log($"Exception while processing a NTP request: {e}");
+                        }
+                        finally
+                        {
+                            try { ntpRequestSemaphore.Release(); } catch (ObjectDisposedException) { }
+                        }
+
+                    });
+
+                }
+            }
+            catch (OperationCanceledException) when (Token.IsCancellationRequested)
+            {
+                // How a socket somebody else owns is left: it is not closed to end the loop.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Will be thrown when the UDP client is closed during shutdown.
+            }
+            catch (Exception ex)
+            {
+                DebugX.Log($"Exception: {ex}");
+            }
+
+            if (!IsInherited(Socket))
+            {
+                try { Socket.Close(); } catch { }
+            }
+
+        }
+
+        #endregion
+
+        #region (private) AcceptNTSKEConnections(Socket, Token)
+
+        /// <summary>
+        /// Accept the NTS-KE connections of the given TCP socket and answer each, until the
+        /// token is cancelled.
+        /// </summary>
+        private async Task AcceptNTSKEConnections(Socket             Socket,
+                                                  CancellationToken  Token)
+        {
+
+            try
+            {
+                while (!Token.IsCancellationRequested)
+                {
+
+                    Socket clientSocket;
+
+                    try
+                    {
+                        clientSocket = await Socket.AcceptAsync(Token);
+                    }
+                    catch (SocketException e) when (!Token.IsCancellationRequested)
+                    {
+                        // A connection that was reset while it waited in the backlog is
+                        // reported here, and is no reason to stop accepting the next one.
+                        DebugX.Log($"Accepting an NTS-KE connection failed: {e.SocketErrorCode}");
+                        continue;
+                    }
+
+                    if (clientSocket == null)
+                        continue;
+
+                    System.Threading.Interlocked.Increment(ref ntskeConnectionsAccepted);
+
+                    // RFC 8633 § 5.1, before the TLS handshake: an address that may not query
+                    // this server is not shown its certificate either.
+                    if (!AccessList.IsEveryone &&
+                        !AccessList.Allows((clientSocket.RemoteEndPoint as IPEndPoint)?.Address))
+                    {
+                        System.Threading.Interlocked.Increment(ref ntskeConnectionsDenied);
+                        clientSocket.Close();
+                        continue;
+                    }
+
+                    // Before the shared limit, so that one client at its own limit
+                    // does not take a slot from everybody else on top of it.
+                    var ntskeClient = (clientSocket.RemoteEndPoint as IPEndPoint)?.Address is System.Net.IPAddress remoteAddress
+                                          ? NTPRateLimiter.ClientOf(remoteAddress, NTPRateLimiter.DefaultIPv6PrefixLength)
+                                          : null;
+
+                    if (ntskeClient is not null &&
+                        ntskeConnectionsPerClient.AddOrUpdate(ntskeClient, 1, (_, open) => open + 1) > MaxNTSKEConnectionsPerClient)
+                    {
+                        ReleaseNTSKEClient(ntskeClient);
+                        System.Threading.Interlocked.Increment(ref ntskeConnectionsRejected);
+                        DebugX.Log($"Closing NTS-KE connection from {clientSocket.RemoteEndPoint}: too many concurrent connections from this client.");
+                        clientSocket.Close();
+                        continue;
+                    }
+
+                    if (!await ntskeConnectionSemaphore.WaitAsync(0, Token).ConfigureAwait(false))
+                    {
+                        ReleaseNTSKEClient(ntskeClient);
+                        System.Threading.Interlocked.Increment(ref ntskeConnectionsRejected);
+                        DebugX.Log($"Closing NTS-KE connection from {clientSocket.RemoteEndPoint}: too many concurrent connections.");
+                        clientSocket.Close();
+                        continue;
+                    }
+
+                    _ = Task.Run(async () => {
+
+                        try
+                        {
+
+                            using var networkStream  = new NetworkStream    (clientSocket, ownsSocket: false);
+                            using var requestCTS     = CancellationTokenSource.CreateLinkedTokenSource(Token);
+                            requestCTS.CancelAfter(NTSKEHandshakeTimeout + NTSKERequestTimeout);
+                            var tlsServerProtocol    = new TlsServerProtocol(networkStream);
+                            // Read once: a RenewTLSIdentity in between must not hand this
+                            // connection the certificate of one identity and the key of another.
+                            var identity             = tlsIdentity;
+                            var tlsServer            = new NTSKE_TLSService (
+                                                           identity.ShownCertificate,
+                                                           identity.ShownPrivateKey,
+                                                           identity.SubjectName,
+                                                           TimeProvider,
+                                                           identity.CertificateChain
+                                                       );
+
+                            // The handshake of this TLS library blocks its thread until the
+                            // client has said everything it has to say. On a thread of its
+                            // own, then, and not on one borrowed from the pool: the pool is
+                            // what answers NTP requests, and it grows by a thread or two a
+                            // second, so a few dozen clients stalling here would otherwise
+                            // delay every NTP answer, and with it the timestamps in them.
+                            await Task.Factory.StartNew(
+                                      () => tlsServerProtocol.Accept(tlsServer),
+                                      requestCTS.Token,
+                                      TaskCreationOptions.LongRunning,
+                                      TaskScheduler.Default
+                                  ).WaitAsync(NTSKEHandshakeTimeout, requestCTS.Token).
+                                    ConfigureAwait(false);
+
+
+
+                            // A generous socket-level backstop, so a client that stalls
+                            // mid-TLS-record cannot hold this connection and its semaphore
+                            // slot indefinitely. Passing the socket to the reader means the
+                            // normal case never reaches it: the reader waits for the socket
+                            // to become readable and only then descends into the TLS stream,
+                            // so a truncated request expires with the TLS connection still
+                            // healthy and the Error record below can actually be written.
+                            // Bound blocking writes (e.g. a peer advertising a zero TCP window)
+                            // as well as reads, so a stalled peer cannot hold a worker thread
+                            // and a semaphore slot past the request budget.
+                            clientSocket.ReceiveTimeout = (Int32) Math.Min(Int32.MaxValue, (NTSKERequestTimeout + TimeSpan.FromSeconds(5)).TotalMilliseconds);
+                            clientSocket.SendTimeout    = (Int32) Math.Min(Int32.MaxValue, Math.Max(1000, NTSKERequestTimeout.TotalMilliseconds));
+
+                            var (requestBytes, errorMessage) = await NTSKEMessageReader.ReadAsync(
+                                                                    tlsServerProtocol.Stream,
+                                                                    NTSKERequestTimeout,
+                                                                    MaxNTSKERequestSize,
+                                                                    requestCTS.Token,
+                                                                    clientSocket,
+                                                                    BlockingReadsOnOwnThread: true
+                                                                ).ConfigureAwait(false);
+
+                            // Whatever happens from here, the client is told why. RFC 8915
+                            // § 4.1.3 requires an Error record; closing the connection in
+                            // silence leaves a client unable to tell a rejected request
+                            // from a network fault, and unable to learn what to change.
+                            IEnumerable<NTSKE_Record> ntsKERecords;
+
+                            if (requestBytes is null)
+                            {
+                                // § 4.1.3 code 1 covers both a malformed request and one
+                                // that never arrived complete before the timeout.
+                                System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
+                                DebugX.Log($"Invalid NTS-KE request: {errorMessage}");
+                                ntsKERecords = BuildNTSKEErrorRecords(NTSKEErrorCodes.BadRequest);
+                            }
+
+                            else if (!NTSKE_Record.TryParse(requestBytes, out var ntsKERequest, out var errorResponse))
+                            {
+                                System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
+                                DebugX.Log($"Invalid NTS-KE request: {errorResponse}");
+                                ntsKERecords = BuildNTSKEErrorRecords(NTSKEErrorCodes.BadRequest);
+                            }
+
+                            else
+                            {
+
+                                var negotiation = NegotiateNTSKE(ntsKERequest);
+
+                                if (negotiation.ErrorCode.HasValue)
+                                {
+                                    System.Threading.Interlocked.Increment(ref ntskeRequestsInvalid);
+                                    DebugX.Log($"Refusing NTS-KE request with error {(UInt16) negotiation.ErrorCode.Value}: {negotiation.Reason}");
+                                    ntsKERecords = BuildNTSKEErrorRecords(negotiation.ErrorCode.Value);
+                                }
+
+                                else
+                                {
+
+                                    // Derived here rather than at handshake time, because
+                                    // RFC 8915 § 5.1 puts the negotiated algorithm into the
+                                    // exporter context and its key length decides how much
+                                    // to ask for — neither is known until the line above.
+                                    var (c2sKey, s2cKey) = tlsServer.KeysFor(
+                                                               negotiation.AEADAlgorithm ?? NTSAEAD.Default,
+                                                               negotiation.CompliantAES128GCMSIVExporterContext,
+                                                               negotiation.NextProtocol ?? NextProtocolNTPv4
+                                                           );
+
+                                    ntsKERecords = BuildNTSKEResponseRecords(
+                                                       negotiation,
+                                                       ntsKERequest,
+                                                       c2sKey,
+                                                       s2cKey
+                                                   );
+
+                                }
+
+                            }
+
+                            await tlsServerProtocol.Stream.WriteAsync(ntsKERecords.ToByteArray(), requestCTS.Token).
+                                                              ConfigureAwait(false);
+                            await tlsServerProtocol.Stream.FlushAsync(requestCTS.Token).
+                                                              ConfigureAwait(false);
+                            System.Threading.Interlocked.Increment(ref ntskeResponsesSent);
+
+                            tlsServerProtocol.Close();
+
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Threading.Interlocked.Increment(ref ntskeHandshakeFailures);
+                            DebugX.Log($"TLS handshake/IO failed: {ex.Message}");
+                        }
+                        finally
+                        {
+                            try { clientSocket.Shutdown(SocketShutdown.Both); } catch { }
+                            clientSocket.Close();
+                            try { ntskeConnectionSemaphore.Release(); } catch (ObjectDisposedException) { }
+                            ReleaseNTSKEClient(ntskeClient);
+                        }
+
+                    });
+
+                }
+            }
+            catch (OperationCanceledException) when (Token.IsCancellationRequested)
+            {
+                // How a socket somebody else owns is left: it is not closed to end the loop.
+            }
+            catch (ObjectDisposedException)
+            {
+                // normal on shutdown
+            }
+            catch (Exception ex)
+            {
+                DebugX.Log($"Exception in TLS Accept loop: {ex}");
+            }
+
+            if (!IsInherited(Socket))
+            {
+                try { Socket.Close(); } catch { }
+            }
+
+        }
+
+        #endregion
+
+
         #region Shutdown()
 
         /// <summary>
@@ -2794,8 +2919,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             cts?.Cancel();
 
-            try { udpSocket?.Close(); } catch { }
-            try { tcpSocket?.Close(); } catch { }
+            // Its own sockets are closed. Those it was handed are not: the cancellation ends
+            // what waits on them, and they stay open for the next server made.
+            foreach (var socket in udpSockets.Concat(tcpSockets).Where(socket => !IsInherited(socket)))
+            {
+                try { socket.Close(); } catch { }
+            }
+
             try { ntpOverTLSSocket?.Close(); } catch { }
 
             foreach (var connection in ntpOverTLSConnections.Keys)
@@ -2809,11 +2939,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 sshServer = null;
             }
 
-            var listenerTasks = new[] {
-                                    udpLoopTask,
-                                    tcpLoopTask,
-                                    ntpOverTLSLoopTask
-                                }.
+            var listenerTasks = udpLoopTasks.
+                                Concat(tcpLoopTasks).
+                                Append(ntpOverTLSLoopTask).
                                 Where(task => task is not null).
                                 Select(task => task!).
                                 ToArray();
@@ -2843,12 +2971,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             cts?.Dispose();
             cts          = null;
-            try { udpSocket?.Dispose(); } catch { }
-            try { tcpSocket?.Dispose(); } catch { }
-            udpSocket    = null;
-            tcpSocket    = null;
-            udpLoopTask  = null;
-            tcpLoopTask  = null;
+            foreach (var socket in udpSockets.Concat(tcpSockets).Where(socket => !IsInherited(socket)))
+            {
+                try { socket.Dispose(); } catch { }
+            }
+
+            udpSockets   = [];
+            tcpSockets   = [];
+            udpLoopTasks = [];
+            tcpLoopTasks = [];
             try { ntpOverTLSSocket?.Dispose(); } catch { }
             ntpOverTLSSocket   = null;
             ntpOverTLSLoopTask = null;
