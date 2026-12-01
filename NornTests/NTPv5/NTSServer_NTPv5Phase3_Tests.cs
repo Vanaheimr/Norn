@@ -92,11 +92,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var udpClient = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
 
-            var first  = await AskAsync(udpClient, server!.UDPPort, NTPv5Packet.Request(Flags: NTPv5Flags.InterleavedMode));
+            var sentBefore = server!.Metrics.NTPv5ResponsesSent;
+            var first  = await AskAsync(udpClient, server.UDPPort, NTPv5Packet.Request(Flags: NTPv5Flags.InterleavedMode));
 
             Assert.That(first,                Is.Not.Null);
             Assert.That(first!.Flags,         Is.EqualTo(NTPv5Flags.None), "nothing to interleave with yet");
             Assert.That(first.ServerCookie,   Is.Not.Zero,                 "but a cookie for the next request");
+
+            // The server takes the transmit timestamp after it has sent its response, so a
+            // second request can arrive before it is there - and is then answered in the basic
+            // mode. Asked once the first response is counted, the timestamp is there.
+            await Settled.Until(() => server.Metrics.NTPv5ResponsesSent, sent => sent - sentBefore >= 1);
 
             var second = await AskAsync(udpClient, server.UDPPort, NTPv5Packet.Request(Flags:         NTPv5Flags.InterleavedMode,
                                                                                        ServerCookie:  first.ServerCookie));
