@@ -2558,9 +2558,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                 }
 
                                 var receiveResult2              = receiveResult2WithTimeout.Result.Value;
-                                var destinationTime2            = TimeProvider.GetUtcNow().UtcDateTime;
-                                var destinationTimestamp2       = NTPPacket.GetCurrentNTPTimestamp(destinationTime2);
-                                var receiveStopwatchTimestamp2  = Stopwatch.GetTimestamp();
+
+                                // White paper § 2.3: the first response is the time measurement.
+                                // The second repeats its timestamps, but it comes later by the time
+                                // the server took to sign - so it is read with the T4 of the first,
+                                // and its offset and delay are those of the first response.
+                                var destinationTime2            = destinationTime1;
+                                var destinationTimestamp2       = destinationTimestamp1;
+                                var receiveStopwatchTimestamp2  = receiveStopwatchTimestamp1;
 
                                 if (NTPResponse.TryParse(receiveResult2.Buffer,
                                                          out var ntpResponse2,

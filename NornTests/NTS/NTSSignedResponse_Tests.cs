@@ -941,6 +941,133 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region TheMeasurementIsThatOfTheFirstResponse()
+
+        /// <summary>
+        /// A relay between client and server that holds back every response but the first to
+        /// a request by the given delay, as a server would that takes long to sign.
+        /// </summary>
+        private sealed class DelayingRelay : IAsyncDisposable
+        {
+
+            private readonly UdpClient                toClient  = new (new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            private readonly UdpClient                toServer  = new (new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            private readonly CancellationTokenSource  cts       = new ();
+            private readonly Task                     requests;
+            private readonly Task                     responses;
+            private          IPEndPoint?              client;
+            private          Int32                    answered;
+
+            public IPPort Port
+                => IPPort.Parse(((IPEndPoint) toClient.Client.LocalEndPoint!).Port);
+
+            public DelayingRelay(IPPort ServerPort, TimeSpan Delay)
+            {
+
+                toServer.Connect(System.Net.IPAddress.Loopback, ServerPort.ToUInt16());
+
+                requests  = Run(async () => {
+                                var request = await toClient.ReceiveAsync(cts.Token);
+                                client      = request.RemoteEndPoint;
+                                Interlocked.Exchange(ref answered, 0);
+                                await toServer.SendAsync(request.Buffer, cts.Token);
+                            });
+
+                responses = Run(async () => {
+                                var response = await toServer.ReceiveAsync(cts.Token);
+                                if (Interlocked.Increment(ref answered) > 1)
+                                    await Task.Delay(Delay, cts.Token);
+                                await toClient.SendAsync(response.Buffer, client!, cts.Token);
+                            });
+
+            }
+
+            private Task Run(Func<Task> Step)
+                => Task.Run(async () => {
+                       try
+                       {
+                           while (!cts.IsCancellationRequested)
+                               await Step();
+                       }
+                       catch (Exception) when (cts.IsCancellationRequested)
+                       { }
+                   });
+
+            public async ValueTask DisposeAsync()
+            {
+                cts.Cancel();
+                await Task.WhenAll(requests, responses);
+                toClient.Dispose();
+                toServer.Dispose();
+                cts.Dispose();
+            }
+
+        }
+
+        /// <summary>
+        /// White paper § 2.3: "This first response is the time measurement." The second is the
+        /// first again with a signature, and comes once the server has signed - here 300 ms
+        /// later, held back by a relay. The query waits for it and checks it, and measures with
+        /// the first: its round trip is that of the first response, and so is its offset.
+        ///
+        /// It used to measure with the second, its arrival as T4: the time the signature took
+        /// went into the round trip, and half of it into the offset.
+        /// </summary>
+        [Test]
+        [Category("LocalIntegration")]
+        public async Task TheMeasurementIsThatOfTheFirstResponse()
+        {
+
+            var (ntsServer, _) = await Start(KeyPair.GenerateECKeys(7));
+
+            try
+            {
+
+                await using var relay = new DelayingRelay(ntsServer.UDPPort, TimeSpan.FromMilliseconds(300));
+
+                var ntsClient    = new NTSClient(
+                                       Hermod.DNS.DomainName.Localhost,
+                                       NTSKE_Port:                  ntsServer.TCPPort,
+                                       NTP_Port:                    relay.Port,
+                                       IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                       RemoteCertificateValidator:  (sender, serverCertificate, certificateChain, ntsKETLSClient, sslPolicyErrors)
+                                                                        => TLSValidationResult.Success()
+                                   );
+
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+
+                Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
+
+                var started      = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                var signed       = await ntsClient.QueryTime(
+                                             NTSKEResponse:       ntsKEResult.Response,
+                                             SignedResponseMode:  SignedResponseMode.Scheduled,
+                                             SignedResponseKeyId: 7,
+                                             Timeout:             TimeSpan.FromSeconds(5)
+                                         );
+
+                // The second response came, held back, and was checked.
+                Assert.That(signed.Success,                                        Is.True, signed.ErrorMessage);
+                Assert.That(signed.SignatureVerification,                          Is.EqualTo(NTSSignatureVerification.Verified));
+                Assert.That(System.Diagnostics.Stopwatch.GetElapsedTime(started),  Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(280)));
+
+                // And the measurement is the first's: on one machine, through a relay that
+                // passes the first response on at once, a round trip of milliseconds and an
+                // offset of about none - not 300 ms and about -150 ms.
+                Assert.That(signed.Response!.RoundTripDelay!.Value,                Is.LessThan(TimeSpan.FromMilliseconds(150)));
+                Assert.That(signed.Response!.ClockOffset!.Value.Duration(),        Is.LessThan(TimeSpan.FromMilliseconds(75)));
+
+            }
+            finally
+            {
+                await ntsServer.ShutdownAsync();
+            }
+
+        }
+
+        #endregion
+
 
         #region (private) Start(KeyPair, params KeyPairs)
 
