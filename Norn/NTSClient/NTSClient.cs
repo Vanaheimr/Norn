@@ -2258,8 +2258,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                             : anyIPv4EndPoint
                     );
 
-                    // T1 of a plain client. Between it and the send there is the request being
-                    // built and sealed, and nothing else.
+                    // The transmit timestamp of a plain client, which the server echoes and which
+                    // matches its response to this request. Over SSH it is T1 as well; on UDP T1
+                    // is read after the send - see actualRequestTransmit.
                     var transmitTimestamp  = interleaved is not null
                                                  ? nonceTransmit
                                                  : NTPPacket.GetCurrentNTPTimestamp(TimeProvider);
@@ -2307,11 +2308,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                     requestSent = true;
 
-                    // T1 of the interleaved mode, and the client's half of what RFC 9769 is
-                    // for: read after the send rather than before, so the cost of building,
-                    // sealing and writing the packet is not charged to the network. It is the
-                    // value the *next* request will carry in its transmit field, and the one
-                    // the measurement completed by the next response will use.
+                    // T1 as this client computes with it, read after the send rather than
+                    // before, so the cost of building, sealing and writing the packet is not
+                    // charged to the way there. On UDP that cost is mostly the send itself: a
+                    // socket of its own for every query (RFC 9109) pays for its first datagram,
+                    // 150 µs and more on Windows against some 20 µs for the next, and charged
+                    // to the way there it put the offset 75 µs off on loopback. The request
+                    // still carries the reading from before the send, which the server echoes
+                    // and which matches the response to it.
+                    // In the interleaved mode it is also the client's half of what RFC 9769 is
+                    // for: the value the *next* request will carry in its transmit field, and
+                    // the one the measurement completed by the next response will use.
                     var actualRequestTransmit       = NTPPacket.GetCurrentNTPTimestamp(TimeProvider);
 
                     // The first datagram that could not be accepted, and what to report
@@ -2401,12 +2408,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                  ReceiveStopwatchTimestamp:  receiveStopwatchTimestamp1,
                                                  // Sealed under whatever the key exchange agreed on,
                                                  // so it can only be opened under the same.
-                                                 // T1 as this client recorded it. In the interleaved mode the
-                                                 // origin field is a nonce and no offset can be computed from
-                                                 // it — see NTPPacket.RequestTransmitTimestamp. Null for a
-                                                 // plain client, where the echo is the very same reading.
+                                                 // T1 as this client recorded it: read once the request was
+                                                 // sent - see actualRequestTransmit. In the interleaved mode the
+                                                 // origin field is a nonce and no offset can be computed from it,
+                                                 // and on UDP the echo is read before the send, which the first
+                                                 // datagram of a fresh socket makes 150 µs or more on Windows.
+                                                 // Null over SSH, where section 10.6 of the white paper has the
+                                                 // client read T1 right before it writes, and the echo is it.
                                                  AEADAlgorithm:              NTSKEResponse?.AEADAlgorithm ?? NTSAEAD.Default,
-                                                 RequestTransmitTimestamp:   interleaved is not null ? actualRequestTransmit : null,
+                                                 RequestTransmitTimestamp:   interleaved is not null || OverSSH is null ? actualRequestTransmit : null,
                                                  // T4 as a date, which the era of T1 to T4 is resolved against.
                                                  DestinationTime:            destinationTime1))
                         {
@@ -2577,7 +2587,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                          SendStopwatchTimestamp:     sendStopwatchTimestamp,
                                                          ReceiveStopwatchTimestamp:  receiveStopwatchTimestamp2,
                                                          AEADAlgorithm:              NTSKEResponse?.AEADAlgorithm ?? NTSAEAD.Default,
-                                                         RequestTransmitTimestamp:   interleaved is not null ? actualRequestTransmit : null,
+                                                         RequestTransmitTimestamp:   interleaved is not null || OverSSH is null ? actualRequestTransmit : null,
                                                          DestinationTime:            destinationTime2))
                                 {
 

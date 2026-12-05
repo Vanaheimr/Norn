@@ -1211,10 +1211,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
 
                 // ──── Extract NTP timestamps ────
                 //
-                // T1 = OriginateTimestamp in the RESPONSE = the server's echo of our
-                //      TransmitTimestamp from the REQUEST. This is set by Norn in
-                //      BuildNTSRequest() → NTPPacket.GetCurrentNTPTimestamp(), which is
-                //      just before the UDP send.
+                // T1 = the client's clock once the request was sent, which ClockOffset and
+                //      RoundTripDelay use (NTPPacket.RequestTransmitTimestamp). The server's
+                //      echo, OriginateTimestamp, was read before the send and is only the
+                //      fallback below.
                 //
                 // T2 = ReceiveTimestamp  = when the server received our packet
                 // T3 = TransmitTimestamp = when the server sent the response

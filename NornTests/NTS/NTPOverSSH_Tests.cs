@@ -234,6 +234,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             Assert.That(result.Response?.ClockOffset?.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(50)), "one clock on both ends");
             Assert.That(after.NTPOverSSHRequestsReceived - before.NTPOverSSHRequestsReceived, Is.EqualTo(1), after.ToString());
 
+            // Section 10.6: over SSH, T1 is read right before the request is written and is the
+            // reading the request carries - unlike UDP, where it is read after the send.
+            Assert.That(result.Response!.RequestTransmitTimestamp, Is.Null, "T1 over SSH is the echo of the request's own");
+
         }
 
         [Test]
