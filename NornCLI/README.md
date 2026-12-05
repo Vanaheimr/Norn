@@ -194,6 +194,38 @@ norn serve --deny all --allow 10.0.0.0/8,2001:db8::/32
 A network has to change something: `--allow` without `--deny`, or `10.1.0.0/16` allowed inside an
 allowed `10.0.0.0/8`, is refused rather than left to look as if it restricted anything.
 
+### Under systemd
+
+Started by a `.socket` unit, `serve` answers on the sockets the unit hands over (`LISTEN_FDS`,
+sd_listen_fds(3)) and binds none of its own: the unit holds port 123 and 4460, and the service
+itself needs no privileges and can be restarted without a client ever finding the port closed.
+
+```ini
+# norn.socket
+[Socket]
+ListenDatagram=123
+ListenStream=4460
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# norn.service
+[Service]
+ExecStart=/usr/local/bin/norn serve --cert /etc/norn/cert.pem --key /etc/norn/key.pem --master-keys /var/lib/norn/master-keys.json
+User=norn
+StateDirectory=norn
+```
+
+A socket goes where `FileDescriptorName=` says - `ntp`, `nts-ke` or `ntp-over-tls`, the last
+serving NTP over TLS after BSI TR-03109-5 - and one without a name of its own by its kind: UDP to
+NTP, TCP to NTS-KE, as above. A name that says nothing, or one for SSH, which `serve` has no
+listener for, ends it with 1 rather than leaving a socket unanswered. Sockets meant for another
+process, by `LISTEN_PID`, are left alone. Without a URL to advertise, the key exchange names the
+port of the UDP socket, where it is not 123. `--master-keys` keeps the cookies of one start valid
+in the next. SIGTERM, how systemd stops a service, shuts it down as Ctrl-C does.
+
 ## Scripting it
 
 Three rules hold throughout, and they are what make the tool usable from a script.

@@ -17,6 +17,9 @@
 
 #region Usings
 
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.X509;
@@ -68,6 +71,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
               --refid <text>      Reference identifier to report (default: LOCL).
               --quiet             Do not print per-request logging.
 
+            Under systemd:
+              Started by a .socket unit, it answers on the sockets the unit hands over
+              (LISTEN_FDS) instead of binding --port and --ke-port. A socket named with
+              FileDescriptorName=ntp, nts-ke or ntp-over-tls goes where its name says, the
+              last serving NTP over TLS (BSI TR-03109-5); one without a name of its own goes
+              by its kind, UDP to NTP and TCP to NTS-KE. SIGTERM shuts it down as Ctrl-C does.
+
             Exit codes:
               0  the server ran and was shut down cleanly
               1  it could not start
@@ -81,9 +91,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                  "--stratum", "--refid" ];
 
 
-        public static async Task<Int32> Run(CommandLine        Arguments,
-                                            Output             Output,
-                                            CancellationToken  CancellationToken)
+        /// <summary>
+        /// Run the server until the token is cancelled, Ctrl-C is pressed or SIGTERM arrives.
+        /// </summary>
+        /// <param name="Arguments">The command line.</param>
+        /// <param name="Output">Where to say what it does.</param>
+        /// <param name="CancellationToken">Stops the server.</param>
+        /// <param name="SocketsHandedOver">Where the sockets systemd handed over come from (default: <see cref="SystemdSockets.FromEnvironment"/>).</param>
+        public static async Task<Int32> Run(CommandLine                 Arguments,
+                                            Output                      Output,
+                                            CancellationToken           CancellationToken,
+                                            Func<SystemdSockets?>?      SocketsHandedOver   = null)
         {
 
             #region Read the command line
@@ -150,6 +168,32 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             #endregion
 
+            #region Take the sockets systemd handed over, if it did
+
+            SystemdSockets? systemd;
+
+            try
+            {
+                systemd = SocketsHandedOver is not null
+                              ? SocketsHandedOver()
+                              : SystemdSockets.FromEnvironment();
+            }
+            catch (FormatException e)
+            {
+                Output.Error($"the sockets systemd handed over could not be taken: {e.Message}");
+                return 1;
+            }
+
+            using var handedOver = systemd;
+
+            if (systemd?.SSH is not null)
+            {
+                Output.Error($"systemd handed over a socket named '{SystemdSockets.SSHName}', and 'serve' has no SSH listener to accept on it.");
+                return 1;
+            }
+
+            #endregion
+
             #region Load the certificate, if one was named
 
             X509Certificate?               certificate       = null;
@@ -192,7 +236,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                              MasterKeysFilePath:   masterKeys,
 
                              ExternalURLs:         advertise is not null
-                                                       ? [ URL.Parse($"udp://{advertise}:{ntpPort ?? IPPort.NTP}") ]
+                                                       ? [ URL.Parse($"udp://{advertise}:{PortOf(systemd?.NTP) ?? ntpPort ?? IPPort.NTP}") ]
                                                        : null,
 
                              TLSCertificate:       certificate,
@@ -213,7 +257,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                                          )
                                                        : null,
 
-                             AccessList:           accessList
+                             AccessList:           accessList,
+
+                             InheritedNTPSockets:         systemd?.NTP,
+                             InheritedNTSKESockets:       systemd?.NTSKE,
+                             InheritedNTPOverTLSSockets:  systemd?.NTPOverTLS
 
                          );
 
@@ -227,8 +275,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                 return 1;
             }
 
-            Output.Line($"NTS-KE  listening on {server.ListenIPAddress}:{server.TCPPort}/tcp");
-            Output.Line($"NTP     listening on {server.ListenIPAddress}:{server.UDPPort}/udp");
+            Output.Line(server.InheritedNTSKESockets.Count > 0
+                            ? $"NTS-KE  listening on {Endpoints(server.InheritedNTSKESockets)}/tcp, handed over by systemd"
+                            : $"NTS-KE  listening on {server.ListenIPAddress}:{server.TCPPort}/tcp");
+            Output.Line(server.InheritedNTPSockets.Count > 0
+                            ? $"NTP     listening on {Endpoints(server.InheritedNTPSockets)}/udp, handed over by systemd"
+                            : $"NTP     listening on {server.ListenIPAddress}:{server.UDPPort}/udp");
+
+            if (server.InheritedNTPOverTLSSockets.Count > 0)
+                Output.Line($"NTP over TLS listening on {Endpoints(server.InheritedNTPOverTLSSockets)}/tcp, handed over by systemd");
             Output.Line($"Stratum {server.Stratum}, reference {server.ReferenceIdentifier.ToString(server.Stratum)}, " +
                         $"precision 2^{NTSServerPrecision(server)} s");
             Output.Line($"Interleaved mode: {server.InterleavedMode}");
@@ -257,6 +312,20 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             Console.CancelKeyPress += OnCancel;
 
+            // How systemd stops a service, and how most else does as well. Not every platform
+            // can be told of it; there Ctrl-C remains.
+            PosixSignalRegistration? onTerminate = null;
+
+            try
+            {
+                onTerminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => {
+                                  context.Cancel = true;
+                                  stopping.TrySetResult();
+                              });
+            }
+            catch (PlatformNotSupportedException)
+            { }
+
             try
             {
 
@@ -277,6 +346,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             finally
             {
                 Console.CancelKeyPress -= OnCancel;
+                onTerminate?.Dispose();
             }
 
             #endregion
@@ -292,6 +362,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
         }
 
+
+        #region (private static) PortOf(Sockets) / Endpoints(Sockets)
+
+        /// <summary>
+        /// The port of the first of the given sockets, or null for none.
+        /// </summary>
+        private static IPPort? PortOf(IReadOnlyList<Socket>? Sockets)
+
+            => Sockets is { Count: > 0 } && Sockets[0].LocalEndPoint is System.Net.IPEndPoint endPoint
+                   ? IPPort.Parse((UInt16) endPoint.Port)
+                   : null;
+
+        private static String Endpoints(IReadOnlyList<Socket> Sockets)
+
+            => String.Join(", ", Sockets.Select(socket => socket.LocalEndPoint));
+
+        #endregion
 
         #region (private) ReportMetrics(Server, Output, Stopping)
 
