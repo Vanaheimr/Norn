@@ -253,15 +253,15 @@ percentile -5 to +4 µs) and a delay of 56 to 60 µs, which is the 40 to 65 µs 
 UDP round trip costs here at all.
 
 **T1 in the basic mode is the reading before the send plus the send, up to
-twice the shortest send seen** (`UDPSendTime`, since Norn 706e72d), and neither
-of the two readings alone. A timestamp that is too early makes the delay too
+the median of the last 63 sends** (`UDPSendTime`; from Norn 706e72d on up to
+twice the shortest send seen, see below), and neither of the two readings alone. A timestamp that is too early makes the delay too
 large, and an offset is never wrong by more than half the delay; one that is too
 late - a thread that is held up between the send and the clock - makes the delay
 too small and the sample look better than it is. Read after the send without a
 cap, as from e4f65a0 to 706e72d, T1 came after the server's T2 in 2 to 6 of 100
 queries on loopback, the response arrived during the same stall, and the clock
 filter of RFC 5905, which keeps the shortest delay, kept those samples in 8 to 27
-of 100 windows, up to 1 ms off. With the cap, a send of the usual cost counts in
+of 100 windows, up to 1 ms off. With a cap, a send of the usual cost counts in
 full and a stall counts as delay: in six runs of 400 the filter kept no such
 sample, and its error stayed below 0.07 ms. `--t1-after-the-send` still computes with
 the uncapped reading, for comparison. The measurement is the suite's
@@ -289,6 +289,41 @@ it is tens of microseconds. The suite's measurement on the same Linux, server
 and client in one test process, gave offsets of -0.008 to +0.018 ms over UDP,
 the filtered error at most 0.041 ms, and no T1 after T2. The raw output is in
 [NornTimings/results](NornTimings/results).
+
+**The cap is the median of the last sends, not twice the shortest one.** The
+shortest send seen only ever falls, and in a process that asks for long it fell
+far below the usual: to 45 µs among sends of 205 to 246 µs on Windows, to 16 µs
+among sends of about 105 µs on Linux. A send then counted for 90 and 32 µs, T1
+came early, and the offset of every later query was off by half the rest:
++0.05 to +0.07 ms on Windows, where it had been +0.01. Twice the median, tried
+first, counted a send that stalled once its datagram had left up to twice the
+usual cost, and the trap of a late T1 was back: T1 after the server's T2 in 2 to
+16 of 400 queries on Windows and up to 38 on Linux, kept by the clock filter in
+up to 108 of 393 windows, its error up to 0.24 ms. The suite's
+`NtpOverSshAccuracyMeasurement`, a query every 20 ms, three runs of each on each
+system, over the five UDP paths (NTP, NTS and NTPv5 in the basic mode, NTP and
+NTPv5 in the interleaved mode):
+
+|                                 | twice the shortest send | twice the median | the median |
+|---------------------------------|------------------------:|-----------------:|-----------:|
+| Offset, median, Windows         | +0.004 to +0.056 ms | -0.018 to 0.000 ms | -0.013 to +0.002 ms |
+| Offset, median, Linux           | -0.010 to +0.044 ms | -0.015 to +0.015 ms | -0.013 to +0.002 ms |
+| T1 after T2, of 400 (filter picks) | 0 (0)            | 0 to 38 (0 to 108) | 0 to 2 (0 to 2) |
+| Filtered error, 95th percentile | 0.010 to 0.055 ms   | 0.012 to 0.141 ms  | 0.008 to 0.027 ms |
+| Filtered error, maximum         | 0.024 to 0.067 ms   | 0.018 to 0.242 ms  | 0.015 to 0.057 ms |
+
+In both median columns the server reads T3 of the interleaved mode right before
+the send on UDP too, as in a channel, and the interleaved mode gained most: the
+server sends on a socket it keeps, without the cost of a first datagram, and its
+send of about 30 to 45 µs on loopback comes once the datagram has left; counted
+to T3, it put the offset off by half of it.
+
+Back to back, as `norn-timings-phases query --in-process` asks, the sends are
+warm, and on Linux the median cap gives -20 and -21 µs, as the reading after the
+send did in the same runs (-21, -21 µs); twice the shortest send gave -15 and
+-16 µs, the reading from before the request was built +2 µs. A client
+asks a server every few seconds at the most, not 4,000 times a second; the
+measurement with a pause between the queries is the nearer to it.
 
 
 ## What was not changed, and why

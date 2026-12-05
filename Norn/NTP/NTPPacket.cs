@@ -286,8 +286,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTP
         /// <remarks>
         /// <para>
         /// On UDP it is taken once the request is sent, while the echo was read before the
-        /// request was built: the reading right before the send plus the send, up to twice the
-        /// shortest send seen, so that neither the cost of the first datagram of a fresh socket
+        /// request was built: the reading right before the send plus the send, up to the
+        /// median of the recent sends, so that neither the cost of the first datagram of a fresh socket
         /// nor a stall after it left goes into the offset (see UDPSendTime). Null for NTPv4
         /// over SSH in the basic mode, where section 10.6 of the white paper "NTS Key
         /// Establishment over SSH" has T1 read right before the write and the echo is it.

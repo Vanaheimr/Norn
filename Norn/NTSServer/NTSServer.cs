@@ -124,12 +124,6 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         private readonly         System.Net.IPAddress                     listenIPAddress;
 
-        /// <summary>
-        /// How long this server's sends on UDP take, for T3 of a response in the interleaved
-        /// mode: the reading before the send plus at most twice the shortest send.
-        /// </summary>
-        private readonly         UDPSendTime                              responseSendTime  = new();
-
         private                  Socket[]                                 tcpSockets     = [];
         private                  Socket[]                                 udpSockets     = [];
         private                  CancellationTokenSource?                 cts;
@@ -3446,12 +3440,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 // write (section 10.6 of the white paper "NTS Key Establishment
                 // over SSH"): a write returns when SSH and the other channels
                 // let it, and a T3 read then can lie after the client's T4.
-                // On UDP the reading before the send plus as much of the send
-                // as counts - see UDPSendTime.
+                // On UDP the reading before the send as well: the server sends
+                // on a socket it keeps, without the cost of a first datagram
+                // that the client's T1 counts (UDPSendTime), and its send of
+                // 30 to 45 µs on loopback comes once the datagram has left -
+                // counted to T3, it put the offset of the interleaved mode off
+                // by half of it, +0.01 to +0.04 ms.
                 if (!isNtsFailure)
-                    exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverSSH
-                                                                                     ? beforeSend
-                                                                                     : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
+                    exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(beforeSend));
 
                 System.Threading.Interlocked.Increment(ref ntpResponsesSent);
 
@@ -3611,12 +3607,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             await Send(response, CancellationToken).ConfigureAwait(false);
 
             // What the next interleaved response to this client will carry: when this one left.
-            // In a channel, SSH or TLS, the reading right before the write, as section 10.6 of
-            // the white paper "NTS Key Establishment over SSH" has it; on UDP the reading before
-            // the send plus as much of the send as counts - see UDPSendTime.
-            interleavedExchange?.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverChannel
-                                                                                         ? beforeSend
-                                                                                         : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
+            // The reading right before the send or the write: in a channel, SSH or TLS, as
+            // section 10.6 of the white paper "NTS Key Establishment over SSH" has it, and on UDP
+            // as for NTPv4 above.
+            interleavedExchange?.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(beforeSend));
 
             System.Threading.Interlocked.Increment(ref ntpResponsesSent);
             System.Threading.Interlocked.Increment(ref ntpv5ResponsesSent);

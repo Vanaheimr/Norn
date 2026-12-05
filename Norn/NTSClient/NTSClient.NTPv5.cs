@@ -113,7 +113,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <para>
         /// Unlike an NTPv4 client, an NTPv5 one does not put T1 in the request (§ 4.1), so it
         /// is read once the request is built and sealed: on UDP right before the send, plus the
-        /// send up to twice the shortest send seen; over SSH right before the write.
+        /// send up to the median of the recent sends; over SSH right before the write.
         /// Read after the send or the write, T1 is late by any stall once the request has left,
         /// the delay short and the offset off by the stall, in just the samples the clock filter
         /// keeps.
@@ -407,7 +407,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 requestSent = true;
 
                 // T1, which NTPv5 does not carry in the request: on UDP the reading right
-                // before the send plus the send, up to twice the shortest send seen, so
+                // before the send plus the send, up to the median of the recent sends, so
                 // neither the first datagram of a fresh socket nor a stall once it has left
                 // goes into the offset (UDPSendTime); over SSH the reading right before the
                 // write (section 10.6 of the white paper "NTS Key Establishment over SSH"),

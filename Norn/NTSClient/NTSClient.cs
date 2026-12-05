@@ -2322,7 +2322,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                     // T1 as this client computes with it, taken once the request is built and
                     // sealed, so that cost is not charged to the way there. On UDP it is the
                     // reading right before the send plus the send, up
-                    // to twice the shortest send seen (UDPSendTime): a socket of its own for
+                    // to the median of the recent sends (UDPSendTime): a socket of its own for
                     // every query (RFC 9109) pays 100 to 250 µs on Windows for its first
                     // datagram before it leaves, which read before the send put half into the
                     // offset, while a stall once it has left, read after the send, made the

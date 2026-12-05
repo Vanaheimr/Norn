@@ -132,8 +132,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
                 Only where the marks are compiled in (Phases/NornTimings.Phases.csproj):
 
                   --keep-socket          One UDP socket for all queries, not one for each.
-                  --t1-after-the-send    T1 as the clock reads after the send, without the cap of twice the
-                                         shortest send (UDPSendTime).
+                  --t1-after-the-send    T1 as the clock reads after the send, without the cap of the
+                                         median of the recent sends (UDPSendTime).
                 """);
 
             return 2;
@@ -429,7 +429,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
             var interleavedDelays   = new List<Double>();
 
             // From T1 as it is in the request to the T1 the client computed with - the
-            // reading before the send plus the send, capped at twice the shortest send, or
+            // reading before the send plus the send, capped at the median of the recent sends, or
             // with --t1-after-the-send the clock as read after it - and what offset and
             // delay are with the former.
             var sendTook            = new List<Double>();

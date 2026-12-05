@@ -52,8 +52,8 @@ norn-timings sockets           What a UDP socket for every query costs, step by 
 Only where the marks are compiled in (Phases/NornTimings.Phases.csproj):
 
   --keep-socket          One UDP socket for all queries, not one for each.
-  --t1-after-the-send    T1 as the clock reads after the send, without the cap of twice the
-                         shortest send (UDPSendTime).
+  --t1-after-the-send    T1 as the clock reads after the send, without the cap of the
+                         median of the recent sends (UDPSendTime).
 ```
 
 The last two are counter-experiments: they change what the client does, to have measured what

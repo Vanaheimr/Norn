@@ -150,8 +150,8 @@ public sealed class InsertMarks : Microsoft.Build.Utilities.Task
 
 
         // The counter-experiment --t1-after-the-send: offset and delay computed with the
-        // clock as read after the send, without the cap of UDPSendTime - twice the shortest
-        // send seen - that keeps a stall once the datagram has left out of T1.
+        // clock as read after the send, without the cap of UDPSendTime - the median
+        // of the recent sends - that keeps a stall once the datagram has left out of T1.
         Edit.Replace("? UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)",
                      "? (" + Marks + ".T1AfterTheSend ? TimeProvider.GetUtcNow().UtcDateTime : UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime))")
 
@@ -212,7 +212,7 @@ public sealed class InsertMarks : Microsoft.Build.Utilities.Task
 
         // 7: sent
         Edit.Before("if (!isNtsFailure)\n" +
-                    "exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverSSH",
+                    "exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(beforeSend));",
                     S(7)),
 
         // 8: the transmission recorded, the counters counted

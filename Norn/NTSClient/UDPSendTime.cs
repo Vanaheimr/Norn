@@ -20,9 +20,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
     /// <summary>
     /// T1 of a request sent on UDP: the reading right before the send, plus as much of the
-    /// time the send took as a send may take - at most twice the shortest send seen. And the
-    /// same for T3 of a server in the interleaved mode of RFC 9769, which tells the client
-    /// when its previous response left.
+    /// time the send took as a send may take - at most the median of the recent sends.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -39,18 +37,33 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     /// in 1 to 2 of 100 queries.
     /// </para>
     /// <para>
-    /// Capped at twice the shortest send, T1 lies between the two readings: a send of the
-    /// usual cost counts in full, and a stall counts as delay, where the clock filter
-    /// discards it. A clock that went back during the send, or did not move, gives the
-    /// reading before it.
+    /// Capped at the median of the last sends, T1 lies between the two readings: a send of
+    /// the usual cost counts in full, and what a send takes beyond that counts as delay, where
+    /// the clock filter discards it. A clock that went back during the send, or did not move,
+    /// gives the reading before it and is not counted as a send.
     /// </para>
     /// <para>
-    /// A server in the interleaved mode has the same choice for T3 of a response, with the
-    /// sides exchanged: read after the send, T3 is late whenever the server's thread stalls
-    /// once the response has left, and lies after the client's T4 when the response arrived
-    /// during the stall; the delay comes out short and the offset too large by half the stall,
-    /// and the clock filter keeps just that sample. Each server has an instance of its own, as
-    /// its sends are not those of the clients.
+    /// Not twice the shortest send ever seen: that cap only ever falls. One send far quicker
+    /// than the usual - 45 µs among sends of 205 to 246 µs on Windows, 16 µs among sends of
+    /// about 105 µs on Linux - cut what a send counts for to 90 and 32 µs for the rest of the
+    /// process, and the offset of every later sample came out larger by half the difference:
+    /// +0.05 to +0.07 ms on Windows where it had been +0.01, +0.04 on Linux where it had been
+    /// +0.015. The median follows the sends as they are, up and down, and a stall moves it
+    /// only once stalls are the usual.
+    /// </para>
+    /// <para>
+    /// Not twice the median either: a send that stalled once its datagram had left then
+    /// counted in full up to twice the usual cost, and on loopback T1 came after the server's
+    /// T2 in 2 to 16 of 400 queries on Windows and up to 38 on Linux, the clock filter kept
+    /// such samples in up to 108 of 393 windows, and its error went up to 0.24 ms. With the
+    /// median, T1 came after T2 in at most 2 of 400, the filter kept at most 2 such samples,
+    /// its error stayed below 0.06 ms, and the median offset was -0.013 to +0.002 ms.
+    /// </para>
+    /// <para>
+    /// A server in the interleaved mode of RFC 9769 does not count its send to T3 of a
+    /// response: it sends on a socket it keeps, without the cost of a first datagram, and
+    /// its send of 30 to 45 µs on loopback comes once the datagram has left. Counted, it put
+    /// the offset off by half of it, +0.01 to +0.04 ms; T3 is the reading before the send.
     /// </para>
     /// </remarks>
     internal sealed class UDPSendTime
@@ -59,9 +72,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         #region Data
 
         /// <summary>
-        /// The shortest send seen, in ticks of 100 ns.
+        /// How many of the last sends the median is taken of.
         /// </summary>
-        private Int64 shortestSend = Int64.MaxValue;
+        public const Int32 Window = 63;
+
+        /// <summary>
+        /// The last sends, in ticks of 100 ns, oldest overwritten first.
+        /// </summary>
+        private readonly Int64[] lastSends  = new Int64[Window];
+        private readonly Int64[] sorted     = new Int64[Window];
+        private          Int32   count;
+        private          Int32   next;
+        private readonly Lock    sendsLock  = new();
 
         /// <summary>
         /// The sends of all clients of this process.
@@ -80,30 +102,6 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="AfterSend">The clock read right after the send.</param>
         public DateTime T1(DateTime  BeforeSend,
                            DateTime  AfterSend)
-
-            => SentAt(BeforeSend, AfterSend);
-
-        #endregion
-
-        #region T3(BeforeSend, AfterSend)
-
-        /// <summary>
-        /// T3 of a response in the interleaved mode: the reading before its send and as much of
-        /// the send as counts.
-        /// </summary>
-        /// <param name="BeforeSend">The clock read right before the send.</param>
-        /// <param name="AfterSend">The clock read right after the send.</param>
-        public DateTime T3(DateTime  BeforeSend,
-                           DateTime  AfterSend)
-
-            => SentAt(BeforeSend, AfterSend);
-
-        #endregion
-
-        #region (private) SentAt(BeforeSend, AfterSend)
-
-        private DateTime SentAt(DateTime  BeforeSend,
-                                DateTime  AfterSend)
         {
 
             var took = (AfterSend - BeforeSend).Ticks;
@@ -111,21 +109,42 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             if (took <= 0)
                 return BeforeSend;
 
-            var shortest = Interlocked.Read(ref shortestSend);
+            Int64 counts;
 
-            while (took < shortest)
+            lock (sendsLock)
             {
 
-                var seen = Interlocked.CompareExchange(ref shortestSend, took, shortest);
+                // The cap comes from the sends before this one: the first send counts in full.
+                counts = count == 0
+                             ? took
+                             : Math.Min(took, Median());
 
-                if (seen == shortest)
-                    shortest = took;
-                else
-                    shortest = seen;
+                lastSends[next] = took;
+                next            = (next + 1) % Window;
+
+                if (count < Window)
+                    count++;
 
             }
 
-            return BeforeSend + TimeSpan.FromTicks(Math.Min(took, 2 * shortest));
+            return BeforeSend + TimeSpan.FromTicks(counts);
+
+        }
+
+        #endregion
+
+        #region (private) Median()
+
+        /// <summary>
+        /// The median of the last sends, the lower of the two middle ones of an even count.
+        /// </summary>
+        private Int64 Median()
+        {
+
+            Array.Copy(lastSends, sorted, count);
+            Array.Sort(sorted, 0, count);
+
+            return sorted[(count - 1) / 2];
 
         }
 

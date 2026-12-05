@@ -1,0 +1,91 @@
+# NTS timings — server in the client's process, copies of NTSClient.cs and NTSServer.cs with marks in them
+# 16 logical processors, .NET 11.0.0, Stopwatch 1000 MHz, server GC: False
+
+NTS-KE: 8 cookies of 100 bytes, AEAD AES_128_GCM_SIV
+Request 224 bytes, response 224 bytes, cookies in the pool 8
+
+## Pass 1 — time, 20000 queries one after another, 3.76 s, 5317 queries/s
+
+### What the queries took and what they reported
+
+                                                            mean µs   median      p10      p90      p99
+QueryTime, call to return                                     187.4    177.2    156.5    220.4    357.1
+clock offset reported (the true one is 0)                     -20.8    -20.3    -30.3    -12.0      9.2
+round-trip delay reported                                      98.6     91.2     76.5    122.6    201.9
+StopwatchRoundTripTime                                        143.4    135.3    119.4    169.1    260.3
+T1 in the request -> the T1 computed with                      44.0     43.2     39.3     47.7     67.3
+clock offset with the T1 in the request                         1.2      1.1     -9.0     10.3     37.7
+round-trip delay with the T1 in the request                   142.6    134.9    118.5    168.5    257.6
+
+Process per query:     20423 B alloc | CPU user   169.7 µs, kernel   174.1 µs, sum   343.8 µs | gen0 GCs    48, GC pause   1.74 µs
+
+### Client: NTSClient.QueryTime by phase
+
+                                                            mean µs   median      p10      p90      p99
+call -> QueryTime entered                                       0.6      0.4      0.3      0.6      1.8
+take a cookie, count the placeholders                           0.9      0.8      0.6      1.2      3.1
+resolve the remote end point                                    2.0      1.5      1.2      2.7      6.3
+nonces, rent the receive buffer, new Socket                     8.2      7.4      6.5     10.1     21.6
+where to send to, Bind                                          2.8      2.5      2.3      3.2      6.3
+T1, build the request (extensions, AEAD seal)                  10.3      9.0      7.6     12.4     33.2
+request.ToByteArray()                                           0.2      0.2      0.2      0.3      1.3
+SendToAsync                                                    36.8     35.0     31.2     42.2     72.8
+wait for the response (CTS + ReceiveFromAsync)                106.4     98.9     85.0    128.4    205.8
+NTPResponse.TryParse (AEAD open, cookies)                       6.1      5.4      4.1      7.4     17.0
+NTSResponseValidator.Validate                                   1.0      0.8      0.7      1.2      3.7
+announcement check, replay memory                               1.3      1.1      0.8      1.8      3.9
+AddCookies                                                      1.0      0.8      0.7      1.2      3.6
+interleaved bookkeeping, VerifySignature                        0.1      0.1      0.1      0.1      0.7
+NTSQueryResult.SuccessResult (+ diagnostics)                    0.6      0.3      0.3      0.6      2.5
+Socket.Dispose, return to the caller                            9.0      8.1      7.0     10.9     25.9
+total                                                         187.4    177.2    156.5    220.4    357.1
+(sum of the phases)                                             187.4    172.2
+
+everything but the wait                                        80.9     75.2     66.9     95.2    172.4
+  of which before the wait (call -> SendToAsync done)          61.8     57.1     51.1     71.8    145.7
+  of which after the wait (datagram -> return)                 19.1     16.7     14.3     22.6     59.3
+
+### Server: one NTS request by phase (20000 requests)
+
+                                                            mean µs   median      p10      p90      p99
+loop: timestamp, access list, semaphore, datagram copy          0.6      0.4      0.3      0.6      6.2
+Task.Run -> the worker runs                                     2.0      1.8      1.7      2.5      4.3
+NTPRequest.TryParse (cookie unseal, AEAD open)                  7.4      6.6      5.7      8.0     13.5
+signing key, interleaved exchange                               1.4      1.1      1.0      1.8      3.2
+BuildResponse (new cookie(s), AEAD seal)                       12.5     11.7     10.6     14.2     22.3
+response.ToByteArray()                                          0.2      0.2      0.1      0.2      1.1
+SendToAsync                                                    34.4     33.5     30.8     38.2     54.4
+RecordTransmission, counters                                    0.3      0.2      0.2      0.3      0.4
+total: datagram received -> worker done                        58.9     55.1     52.0     66.9    107.9
+datagram received -> response handed to the kernel             58.6     54.9     51.8     66.7    107.3
+
+### One query on one time line (both processes read the same performance counter)
+
+                                                            mean µs   median      p10      p90      p99
+client: call -> about to send                                  25.0     21.8     19.2     30.0     74.9
+client begins to send -> server has the datagram               62.1     57.6     50.2     77.6    125.4
+server: datagram -> about to send the response                 24.3     21.7     20.4     27.4     51.9
+server begins to send -> client has the datagram               56.9     53.0     44.8     72.6    105.1
+client: datagram -> return                                     19.1     16.7     14.3     22.6     59.3
+total                                                         187.4    177.2    156.5    220.4    357.1
+
+client's wait (SendToAsync done -> datagram)                  106.4     98.9     85.0    128.4    205.8
+  server inside that wait (datagram -> sent)                   58.6     54.9     51.8     66.7    107.3
+  the rest: kernel, loopback, two threads being woken          47.8     41.9     31.7     66.2    114.1
+
+## UDP alone — 224 bytes to an echo in the server process and back, 20000 rounds each
+
+                                                            mean µs   median      p10      p90      p99
+blocking Send/Receive, one socket, blocking echo               94.4     89.5     75.6    114.0    160.7
+                                                                 206 B alloc | CPU user    13.6 µs, kernel    77.5 µs, sum    91.2 µs | gen0 GCs     1, GC pause   0.03 µs
+async, one UdpClient kept, blocking echo                      174.0    172.2    157.3    197.2    252.8
+                                                                 959 B alloc | CPU user   117.1 µs, kernel   188.5 µs, sum   305.6 µs | gen0 GCs     2, GC pause   0.05 µs
+as QueryTime: socket per query + CTS, blocking echo           103.2     96.4     90.6    116.9    218.0
+                                                                2166 B alloc | CPU user    77.7 µs, kernel   124.1 µs, sum   201.8 µs | gen0 GCs     5, GC pause   0.35 µs
+as QueryTime, echo with the server's pattern (Task.Run)        97.4     85.2     75.0    138.3    228.6
+                                                                2624 B alloc | CPU user    74.6 µs, kernel   107.3 µs, sum   181.9 µs | gen0 GCs     7, GC pause   0.39 µs
+new UdpClient + Dispose, nothing sent                          14.4     10.4      8.1     14.8    138.8
+                                                               65776 B alloc | CPU user     7.2 µs, kernel     7.3 µs, sum    14.4 µs | gen0 GCs   156, GC pause   2.18 µs
+new UdpClient + one SendAsync (binds) + Dispose                49.0     45.1     27.5     58.8    333.8
+                                                               66640 B alloc | CPU user    11.1 µs, kernel    59.1 µs, sum    70.2 µs | gen0 GCs   159, GC pause   2.84 µs
+
