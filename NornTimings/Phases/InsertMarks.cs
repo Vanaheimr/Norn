@@ -204,16 +204,15 @@ public sealed class InsertMarks : Microsoft.Build.Utilities.Task
                     S(4)),
 
         // 5: the response built and sealed; 6: serialised, about to send
-        Edit.Replace("await Send(responsePacket1.ToByteArray(), CancellationToken).ConfigureAwait(false);",
+        Edit.Before("var responseData     = responsePacket1.ToByteArray();",
+                    S(5)),
 
-                     S(5) + "\n" +
-                     "var markedResponse = responsePacket1.ToByteArray();\n" +
-                     S(6) + "\n" +
-                     "await Send(markedResponse, CancellationToken).ConfigureAwait(false);"),
+        Edit.Before("await Send(responseData, CancellationToken).ConfigureAwait(false);",
+                    S(6)),
 
         // 7: sent
         Edit.Before("if (!isNtsFailure)\n" +
-                    "exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(TimeProvider));",
+                    "exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverSSH",
                     S(7)),
 
         // 8: the transmission recorded, the counters counted

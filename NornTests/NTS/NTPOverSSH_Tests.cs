@@ -260,6 +260,67 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         }
 
         [Test]
+        public async Task Interleaved_OverSSH_T3IsReadBeforeTheWrite()
+        {
+
+            // Section 10.6: the server reads T3 right before it writes the response, in the
+            // interleaved mode as well, where T3 travels in the next response. Read once the
+            // write had returned, it could lie after the client's T4: a write returns when SSH
+            // lets it, and the response can have arrived meanwhile. One clock on both ends, so
+            // T3 is never after T4.
+            await using var connection  = await ConnectAsync(ntsServer!);
+            await using var channel     = await NTPOverSSHChannel.OpenAsync(connection);
+
+            var ntpv4 = new NTSClient(DomainName.Localhost,
+                                      IPVersionPreference:  IPVersionPreference.IPv4Only,
+                                      Timeout:              TimeSpan.FromSeconds(5),
+                                      InterleavedMode:      true);
+
+            var ntpv5 = new NTSClient(DomainName.Localhost,
+                                      IPVersionPreference:  IPVersionPreference.IPv4Only,
+                                      Timeout:              TimeSpan.FromSeconds(5)) {
+                            NTPv5Interleaved = new NTPv5InterleavedAssociation()
+                        };
+
+            var interleavedV4 = 0;
+            var interleavedV5 = 0;
+
+            for (var i = 0; i < 20; i++)
+            {
+
+                var result = await ntpv4.QueryTimeOverSSH(channel);
+
+                Assert.That(result.Success, Is.True, result.ErrorMessage);
+
+                if (result.InterleavedMeasurement is { } measurement)
+                {
+                    interleavedV4++;
+                    Assert.That((Int64) (measurement.T4 - measurement.T3), Is.GreaterThanOrEqualTo(0), $"NTPv4, query {i + 1}: T3 is read before the write");
+                }
+
+            }
+
+            for (var i = 0; i < 20; i++)
+            {
+
+                var result = await ntpv5.QueryNTPv5OverSSH(channel);
+
+                Assert.That(result.Success, Is.True, result.ErrorMessage);
+
+                if (result.Measurement is { Interleaved: true } measurement)
+                {
+                    interleavedV5++;
+                    Assert.That(measurement.T3, Is.LessThanOrEqualTo(measurement.T4), $"NTPv5, query {i + 1}: T3 is read before the write");
+                }
+
+            }
+
+            Assert.That(interleavedV4, Is.GreaterThan(0), "interleaved NTPv4 measurements over SSH");
+            Assert.That(interleavedV5, Is.GreaterThan(0), "interleaved NTPv5 measurements over SSH");
+
+        }
+
+        [Test]
         public async Task Negotiated_OverSSH_ChangesToNTPv5()
         {
 

@@ -100,6 +100,20 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         }
 
+        [Test]
+        public void T3OfAServer_IsCappedAsT1Is()
+        {
+
+            // A server in the interleaved mode reads T3 of a response the same way: a stall
+            // once the response has left is delay, not a later T3.
+            var sendTime = new UDPSendTime();
+
+            Assert.That(sendTime.T3(BeforeSend, After(40)),   Is.EqualTo(After(40)));
+            Assert.That(sendTime.T3(BeforeSend, After(60)),   Is.EqualTo(After(60)));
+            Assert.That(sendTime.T3(BeforeSend, After(2000)), Is.EqualTo(After(80)), "the rest of the stall is delay");
+
+        }
+
     }
 
 }

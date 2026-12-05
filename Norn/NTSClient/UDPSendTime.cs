@@ -20,7 +20,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
     /// <summary>
     /// T1 of a request sent on UDP: the reading right before the send, plus as much of the
-    /// time the send took as a send may take - at most twice the shortest send seen.
+    /// time the send took as a send may take - at most twice the shortest send seen. And the
+    /// same for T3 of a server in the interleaved mode of RFC 9769, which tells the client
+    /// when its previous response left.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -41,6 +43,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     /// usual cost counts in full, and a stall counts as delay, where the clock filter
     /// discards it. A clock that went back during the send, or did not move, gives the
     /// reading before it.
+    /// </para>
+    /// <para>
+    /// A server in the interleaved mode has the same choice for T3 of a response, with the
+    /// sides exchanged: read after the send, T3 is late whenever the server's thread stalls
+    /// once the response has left, and lies after the client's T4 when the response arrived
+    /// during the stall; the delay comes out short and the offset too large by half the stall,
+    /// and the clock filter keeps just that sample. Each server has an instance of its own, as
+    /// its sends are not those of the clients.
     /// </para>
     /// </remarks>
     internal sealed class UDPSendTime
@@ -70,6 +80,30 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="AfterSend">The clock read right after the send.</param>
         public DateTime T1(DateTime  BeforeSend,
                            DateTime  AfterSend)
+
+            => SentAt(BeforeSend, AfterSend);
+
+        #endregion
+
+        #region T3(BeforeSend, AfterSend)
+
+        /// <summary>
+        /// T3 of a response in the interleaved mode: the reading before its send and as much of
+        /// the send as counts.
+        /// </summary>
+        /// <param name="BeforeSend">The clock read right before the send.</param>
+        /// <param name="AfterSend">The clock read right after the send.</param>
+        public DateTime T3(DateTime  BeforeSend,
+                           DateTime  AfterSend)
+
+            => SentAt(BeforeSend, AfterSend);
+
+        #endregion
+
+        #region (private) SentAt(BeforeSend, AfterSend)
+
+        private DateTime SentAt(DateTime  BeforeSend,
+                                DateTime  AfterSend)
         {
 
             var took = (AfterSend - BeforeSend).Ticks;

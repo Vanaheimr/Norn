@@ -124,6 +124,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         private readonly         System.Net.IPAddress                     listenIPAddress;
 
+        /// <summary>
+        /// How long this server's sends on UDP take, for T3 of a response in the interleaved
+        /// mode: the reading before the send plus at most twice the shortest send.
+        /// </summary>
+        private readonly         UDPSendTime                              responseSendTime  = new();
+
         private                  Socket[]                                 tcpSockets     = [];
         private                  Socket[]                                 udpSockets     = [];
         private                  CancellationTokenSource?                 cts;
@@ -3308,14 +3314,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                            OverSSH
                                        );
 
-                await Send(responsePacket1.ToByteArray(), CancellationToken).ConfigureAwait(false);
+                var responseData     = responsePacket1.ToByteArray();
+                var beforeSend       = TimeProvider.GetUtcNow().UtcDateTime;
+
+                await Send(responseData, CancellationToken).ConfigureAwait(false);
 
                 // The whole point of RFC 9769: the transmit timestamp worth
-                // reporting is the one taken once the packet has actually
-                // gone, after building, encrypting and writing it. It cannot
-                // travel in this response, so it travels in the next one.
+                // reporting is the one taken once the packet is built and
+                // sealed, which cannot travel in this response, so it travels
+                // in the next one. Over SSH it is the reading right before the
+                // write (section 10.6 of the white paper "NTS Key Establishment
+                // over SSH"): a write returns when SSH and the other channels
+                // let it, and a T3 read then can lie after the client's T4.
+                // On UDP the reading before the send plus as much of the send
+                // as counts - see UDPSendTime.
                 if (!isNtsFailure)
-                    exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(TimeProvider));
+                    exchange.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverSSH
+                                                                                     ? beforeSend
+                                                                                     : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
 
                 System.Threading.Interlocked.Increment(ref ntpResponsesSent);
 
@@ -3470,11 +3486,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             if (outcome is NTPv5RequestOutcome.AuthenticationNAK)
                 DebugX.Log($"NTPv5 request from {RemoteEndPoint} answered with an Authentication NAK: {errorResponse}");
 
+            var beforeSend = TimeProvider.GetUtcNow().UtcDateTime;
+
             await Send(response, CancellationToken).ConfigureAwait(false);
 
-            // What the next interleaved response to this client will carry: when this one left,
-            // read once it has.
-            interleavedExchange?.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(TimeProvider));
+            // What the next interleaved response to this client will carry: when this one left.
+            // In a channel, SSH or TLS, the reading right before the write, as section 10.6 of
+            // the white paper "NTS Key Establishment over SSH" has it; on UDP the reading before
+            // the send plus as much of the send as counts - see UDPSendTime.
+            interleavedExchange?.RecordTransmission(NTPPacket.GetCurrentNTPTimestamp(OverChannel
+                                                                                         ? beforeSend
+                                                                                         : responseSendTime.T3(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)));
 
             System.Threading.Interlocked.Increment(ref ntpResponsesSent);
             System.Threading.Interlocked.Increment(ref ntpv5ResponsesSent);
