@@ -111,9 +111,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// signature fails, fails as one of NTPv4 does.
         /// </para>
         /// <para>
-        /// T1 is read right after the send. Unlike an NTPv4 client, an NTPv5 one does not put
-        /// it in the request (§ 4.1), so nothing between reading the clock and sending is
-        /// charged to the network.
+        /// Unlike an NTPv4 client, an NTPv5 one does not put T1 in the request (§ 4.1), so it
+        /// is read once the request is built and sealed: on UDP right before the send, plus the
+        /// send up to twice the shortest send seen; over SSH right before the write.
+        /// Read after the send or the write, T1 is late by any stall once the request has left,
+        /// the delay short and the offset off by the stall, in just the samples the clock filter
+        /// keeps.
         /// </para>
         /// </remarks>
         public Task<NTPv5QueryResult> QueryNTPv5(TimeSpan?                         Timeout                = null,
@@ -406,12 +409,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 // T1, which NTPv5 does not carry in the request: on UDP the reading right
                 // before the send plus the send, up to twice the shortest send seen, so
                 // neither the first datagram of a fresh socket nor a stall once it has left
-                // goes into the offset (UDPSendTime); over SSH the reading after the write
-                // (section 10.6 of the white paper "NTS Key Establishment over SSH").
-                var afterSend = TimeProvider.GetUtcNow().UtcDateTime;
-                var t1        = OverSSH is null
-                                    ? UDPSendTime.Shared.T1(beforeSend, afterSend)
-                                    : afterSend;
+                // goes into the offset (UDPSendTime); over SSH the reading right before the
+                // write (section 10.6 of the white paper "NTS Key Establishment over SSH"),
+                // as a write returns when SSH and the other channels let it, which can be
+                // long after the request has left.
+                var t1 = OverSSH is null
+                             ? UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)
+                             : beforeSend;
 
                 NTPv5ResponseValidation? rejected = null;
 

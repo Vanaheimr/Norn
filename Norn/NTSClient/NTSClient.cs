@@ -2309,25 +2309,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                     requestSent = true;
 
-                    // T1 as this client computes with it, taken once the request is sent, so
-                    // the cost of building and sealing the packet is not charged to the way
-                    // there. On UDP it is the reading right before the send plus the send, up
+                    // T1 as this client computes with it, taken once the request is built and
+                    // sealed, so that cost is not charged to the way there. On UDP it is the
+                    // reading right before the send plus the send, up
                     // to twice the shortest send seen (UDPSendTime): a socket of its own for
                     // every query (RFC 9109) pays 100 to 250 µs on Windows for its first
                     // datagram before it leaves, which read before the send put half into the
                     // offset, while a stall once it has left, read after the send, made the
                     // delay short and the offset wrong in just the samples the clock filter
-                    // keeps. Over SSH it is the reading after the write (section 10.6 of the
-                    // white paper "NTS Key Establishment over SSH"), used only in the
-                    // interleaved mode. The request still carries the reading from before it
+                    // keeps. Over SSH it is the reading right before the write (section 10.6 of
+                    // the white paper "NTS Key Establishment over SSH"), used only in the
+                    // interleaved mode: a write returns when SSH and the other channels let it,
+                    // which can be long after the request has left. The request still carries the reading from before it
                     // was built, which the server echoes and which matches the response to it.
                     // In the interleaved mode it is also the client's half of what RFC 9769 is
                     // for: the value the *next* request will carry in its transmit field, and
                     // the one the measurement completed by the next response will use.
-                    var afterSend                   = TimeProvider.GetUtcNow().UtcDateTime;
                     var actualRequestTransmit       = NTPPacket.GetCurrentNTPTimestamp(OverSSH is null
-                                                                                           ? UDPSendTime.Shared.T1(beforeSend, afterSend)
-                                                                                           : afterSend);
+                                                                                           ? UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)
+                                                                                           : beforeSend);
 
                     // The first datagram that could not be accepted, and what to report
                     // for it. Both stay unused when a valid response arrives in time.

@@ -252,6 +252,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             Assert.That(result.Success,                         Is.True, result.ErrorMessage);
             Assert.That(result.Measurement?.BestOffset.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(50)), "one clock on both ends");
 
+            // Section 10.6: T1 is read right before the write, never after it - a write can return
+            // long after the request has arrived, and a T1 read then lies after the server's T2.
+            // One clock on both ends, so T1 is never after T2.
+            Assert.That(result.Measurement!.T1, Is.LessThanOrEqualTo(result.Measurement.T2), "T1 is read before the write");
+
         }
 
         [Test]
