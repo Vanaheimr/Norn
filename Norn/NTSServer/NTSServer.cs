@@ -184,6 +184,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         private                  Int32                                    disposed;
         private readonly         ConcurrentDictionary<System.Net.IPAddress, Int32>  ntskeConnectionsPerClient = [];
         private readonly         Boolean                                  advertiseExternalURLs;
+        private readonly         Boolean                                  advertiseInheritedNTPPort;
         private volatile         TLSIdentity                              tlsIdentity;
         private readonly         ISshUserAuthenticator?                   sshAuthenticator;
         private                  SshServer?                               sshServer;
@@ -237,7 +238,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         public I18NString        Description     { get; set; } = I18NString.Empty;
 
         /// <summary>
-        /// The NTP-KE TCP port.
+        /// The NTP-KE TCP port: the one bound, or that of the first socket in
+        /// <see cref="InheritedNTSKESockets"/> where it was handed sockets.
         /// </summary>
         public IPPort            TCPPort         { get; }      = IPPort.NTSKE;
 
@@ -269,8 +271,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         public NTPv5Support      NTPv5           { get; }
 
         /// <summary>
-        /// The NTP UDP port.
+        /// The NTP UDP port: the one bound, or that of the first socket in
+        /// <see cref="InheritedNTPSockets"/> where it was handed sockets.
         /// </summary>
+        /// <remarks>
+        /// Where it was handed sockets and given no <see cref="ExternalURLs"/>, a port other than
+        /// 123 is named in the key exchange, in an NTPv4 Port Negotiation record and without a
+        /// Server Negotiation record (RFC 8915 § 4.1.8): a client told nothing assumes 123, and
+        /// would ask where nothing answers. A port of its own is not named so: what is bound may
+        /// well sit behind a port forwarded to it, and the port clients reach is then given in
+        /// <see cref="ExternalURLs"/>.
+        /// </remarks>
         public IPPort            UDPPort         { get; }      = IPPort.NTP;
 
         /// <summary>
@@ -684,8 +695,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="NTPOverSSH">Whether the SSH listener offers NTP over SSH as well, the subsystem <see cref="NTP.NTPOverSSH.SubsystemName"/> (default: no).</param>
         /// <param name="NTPOverSSHIdleTimeout">How long an NTP channel may be idle (default and least: <see cref="NTP.NTPOverSSH.MinIdleTimeout"/>).</param>
         /// <param name="MaxNTPOverSSHChannelsPerConnection">How many NTP channels one SSH connection may have open (default: 2).</param>
-        /// <param name="InheritedNTPSockets">UDP sockets somebody else bound - systemd, for a .socket unit - to answer NTP on instead of binding <paramref name="NTSPort"/>; they are never closed here (default: none).</param>
-        /// <param name="InheritedNTSKESockets">Listening TCP sockets somebody else bound to accept NTS-KE over TLS on instead of binding <paramref name="NTSKEPort"/>; they are never closed here (default: none).</param>
+        /// <param name="InheritedNTPSockets">UDP sockets somebody else bound - systemd, for a .socket unit - to answer NTP on instead of binding <paramref name="NTSPort"/>; they are never closed here, and the port of the first is <see cref="UDPPort"/> (default: none).</param>
+        /// <param name="InheritedNTSKESockets">Listening TCP sockets somebody else bound to accept NTS-KE over TLS on instead of binding <paramref name="NTSKEPort"/>; they are never closed here, and the port of the first is <see cref="TCPPort"/> (default: none).</param>
         public NTSServer(I18NString?        Description    = null,
                          IPPort?            NTSKEPort      = null,
                          IPPort?            NTSPort        = null,
@@ -798,14 +809,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             this.TimeProvider                 = TimeProvider                 ?? System.TimeProvider.System;
             this.Description                  = Description                  ?? I18NString.Empty;
-            this.TCPPort                      = NTSKEPort                    ?? IPPort.NTSKE;
+            this.TCPPort                      = PortOf(inheritedNTSKESockets) ?? NTSKEPort ?? IPPort.NTSKE;
             this.NTSKEOverTLS                 = NTSKEOverTLS;
             this.PlainNTP                     = PlainNTP;
             this.NTPv5                        = NTPv5;
             this.NTPOverTLSPort               = NTPOverTLSPort;
             this.NTPOverTLSIdleTimeout        = NTPOverTLSIdleTimeout        ?? TimeSpan.FromSeconds(30);
             this.ntpOverTLSClientCertificateValidator = NTPOverTLSClientCertificateValidator;
-            this.UDPPort                      = NTSPort                      ?? IPPort.NTP;
+            this.UDPPort                      = PortOf(inheritedNTPSockets)   ?? NTSPort   ?? IPPort.NTP;
             this.ExternalURLs                 = ExternalURLs                 ?? [ URL.Parse($"udp://localhost:{this.UDPPort}") ];
             this.ownsDNSClient                = DNSClient is null;
             this.DNSClient                    = DNSClient                    ?? new DNSClient();
@@ -827,6 +838,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             this.MaxConcurrentNTSKEConnections= MaxConcurrentNTSKEConnections?? 64;
             this.MaxNTSKEConnectionsPerClient = Math.Max(1, MaxNTSKEConnectionsPerClient ?? DefaultMaxNTSKEConnectionsPerClient);
             this.advertiseExternalURLs        = ExternalURLs is not null;
+            this.advertiseInheritedNTPPort    = ExternalURLs is null && inheritedNTPSockets.Length > 0 && this.UDPPort != IPPort.NTP;
             this.ntpRequestSemaphore          = new SemaphoreSlim(this.MaxConcurrentNTPRequests);
             this.ntskeConnectionSemaphore     = new SemaphoreSlim(this.MaxConcurrentNTSKEConnections);
             this.sshNtskeConnectionSemaphore  = new SemaphoreSlim(this.MaxConcurrentNTSKEConnections);
@@ -1356,6 +1368,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                 }
             }
+
+            // RFC 8915 § 4.1.8: "If no record of this type is sent, the client SHALL assume a
+            // default of 123." Handed a socket on another port and told no URL, the port it
+            // answers on is named, and no host: the client asks the address of the key exchange.
+            else if (advertiseInheritedNTPPort)
+                ntsKERecords.Add(
+                    NTSKE_Record.NTPv4PortNegotiation(
+                        ToNetworkByteOrder(UDPPort)
+                    )
+                );
 
             ntsKERecords.AddRange(
                 GetCurrentMasterKey().
@@ -2442,6 +2464,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             }
 
         }
+
+        #endregion
+
+        #region (private static) PortOf(Sockets)
+
+        /// <summary>
+        /// The port of the first of the given sockets, or null for none or one not bound.
+        /// </summary>
+        private static IPPort? PortOf(IReadOnlyList<Socket> Sockets)
+
+            => Sockets.Count > 0 && Sockets[0].LocalEndPoint is System.Net.IPEndPoint endPoint
+                   ? IPPort.Parse((UInt16) endPoint.Port)
+                   : null;
 
         #endregion
 

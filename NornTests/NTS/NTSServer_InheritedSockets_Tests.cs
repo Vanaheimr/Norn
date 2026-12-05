@@ -101,6 +101,60 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region ThePortOfTheSocketHanded_IsNamed_AndAClientToldNoPortQueriesIt()
+
+        /// <summary>
+        /// Handed a UDP socket on another port than 123 and told no URL to advertise, the key
+        /// exchange names that port and no host (RFC 8915 § 4.1.8: a client told nothing assumes
+        /// 123) - and a client given no NTP port of its own queries it and is answered.
+        /// </summary>
+        [Test]
+        public async Task ThePortOfTheSocketHanded_IsNamed_AndAClientToldNoPortQueriesIt()
+        {
+
+            using var udp      = BoundUDP(System.Net.IPAddress.Loopback);
+            using var tcp      = ListeningTCP(System.Net.IPAddress.Loopback);
+
+            var ntpPort        = IPPort.Parse(((IPEndPoint) udp.LocalEndPoint!).Port);
+            var ntsKEPort      = IPPort.Parse(((IPEndPoint) tcp.LocalEndPoint!).Port);
+
+            await using var server = new NTSServer(
+                                         MasterKeysFilePath:     null,
+                                         InheritedNTPSockets:    [ udp ],
+                                         InheritedNTSKESockets:  [ tcp ]
+                                     );
+
+            Assert.That(server.UDPPort, Is.EqualTo(ntpPort),   "the UDP port is that of the socket handed");
+            Assert.That(server.TCPPort, Is.EqualTo(ntsKEPort), "the TCP port is that of the socket handed");
+
+            await server.Start();
+
+            var ntsClient      = new NTSClient(
+                                     Hermod.DNS.DomainName.Localhost,
+                                     NTSKE_Port:                  ntsKEPort,
+                                     IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                     RemoteCertificateValidator:  (sender,
+                                                                   serverCertificate,
+                                                                   certificateChain,
+                                                                   ntsKETLSClient,
+                                                                   sslPolicyErrors) => TLSValidationResult.Success()
+                                 );
+
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+
+            Assert.That(ntsKEResult.Success,                        Is.True, ntsKEResult.ErrorMessage);
+            Assert.That(ntsKEResult.Response!.NTPv4Ports,           Is.EqualTo(new[] { ntpPort }), "the port named");
+            Assert.That(ntsKEResult.Response!.NTPv4ServerNames,     Is.Empty,                      "no host named");
+
+            var ntsQueryResult = await ntsClient.QueryTime(NTSKEResponse:  ntsKEResult.Response!,
+                                                           Timeout:        TimeSpan.FromSeconds(10));
+
+            Assert.That(ntsQueryResult.Success, Is.True, ntsQueryResult.ErrorMessage);
+
+        }
+
+        #endregion
+
         #region AnIPv4Client_OnASocketOfBothFamilies_IsAnswered()
 
         /// <summary>
