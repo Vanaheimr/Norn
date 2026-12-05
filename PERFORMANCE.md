@@ -267,6 +267,29 @@ sample, and its error stayed below 0.07 ms. `--t1-after-the-send` still computes
 the uncapped reading, for comparison. The measurement is the suite's
 `NtpOverSshAccuracyMeasurement`.
 
+**On Linux** (Debian 13 in WSL 2, kernel 6.18, the same 16 logical processors,
+2026-12-05, Norn 2ce24d0), `norn-timings-phases query --in-process`, 20,000
+queries, two runs each; medians, with the 10th to 90th percentile of the offset:
+
+|                                              | capped (`UDPSendTime`) | `--t1-after-the-send` |
+|----------------------------------------------|-----------------------:|----------------------:|
+| Offset reported (true: 0)                    |          -16, -15 µs   |          -26, -26 µs  |
+| 10th to 90th percentile of it                | -30 to -4, -29 to +1 µs | -42 to -13, -41 to -13 µs |
+| Delay reported                               |          122, 129 µs   |          110, 107 µs  |
+| T1 in the request -> the T1 computed with    |           35, 35 µs    |           56, 57 µs   |
+| the same, 99th percentile                    |           68, 75 µs    |          200, 212 µs  |
+| Offset with the T1 in the request            |           +1, +3 µs    |           +3, +3 µs   |
+
+On Linux loopback much of the send comes after the datagram has left - the
+server in the same process can answer inside it - so the cap engages there,
+takes 20 µs off the median and two thirds off the 99th percentile of what is
+credited to the way there, and the offset is the better for it; the reading
+from before the request was built would be better still by some 13 µs. All of
+it is tens of microseconds. The suite's measurement on the same Linux, server
+and client in one test process, gave offsets of -0.008 to +0.018 ms over UDP,
+the filtered error at most 0.041 ms, and no T1 after T2. The raw output is in
+[NornTimings/results](NornTimings/results).
+
 
 ## What was not changed, and why
 
