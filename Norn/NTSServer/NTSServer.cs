@@ -229,10 +229,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         private                  Int64                                    ntpOverSSHProtocolErrors;
 
         /// <summary>
-        /// The NTP channels open on each SSH connection, by its id: section 10.8 of the white paper
-        /// has a server limit them, as a channel holds state for as long as it is open.
+        /// The NTP channels open on each SSH connection: section 10.8 of the white paper has a
+        /// server limit them, as a channel holds state for as long as it is open.
         /// </summary>
-        private readonly         ConcurrentDictionary<String, Int32>      ntpOverSSHChannelsPerConnection = new ();
+        private readonly         ConcurrentDictionary<SSHConnection, Int32> ntpOverSSHChannelsPerConnection = new ();
 
         #endregion
 
@@ -1612,7 +1612,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             => ServeNTPOverSSHAsync(Context,
                                     CancellationToken,
-                                    TakeNTPOverSSHChannel(Context.Session.ConnectionId));
+                                    TakeNTPOverSSHChannel(Context.Session));
 
         #endregion
 
@@ -1639,7 +1639,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                         CancellationToken  SessionEnds)
         {
 
-            var channel = TakeNTPOverSSHChannel(Session.ConnectionId);
+            var channel = TakeNTPOverSSHChannel(Session);
 
             channel.UntilTheConnectionEnds = SessionEnds.Register(channel.Release);
 
@@ -1652,14 +1652,32 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         #endregion
 
-        #region (private) TakeNTPOverSSHChannel(ConnectionId) / ReleaseNTPOverSSHChannel(ConnectionId)
+        #region (private) TakeNTPOverSSHChannel(Session) / ReleaseNTPOverSSHChannel(Connection)
+
+        /// <summary>
+        /// One SSH connection, as the NTP channels on it are counted: by its two ends and its id.
+        /// </summary>
+        /// <remarks>
+        /// Not by its id alone. Hermod numbers the connections of each SSH server from one, and the
+        /// handlers of this server may serve more than one - its own listener, and the shared one
+        /// of a charging infrastructure node - whose connections of the same number would share
+        /// one count, and a client lose channels it is entitled to. Two connections open at once
+        /// differ in at least one of their ends.
+        /// </remarks>
+        private readonly record struct SSHConnection(IPSocket?  Local,
+                                                     IPSocket?  Peer,
+                                                     String     Id)
+        {
+            public static SSHConnection Of(SshSessionInfo Session)
+                => new (Session.Local, Session.Peer, Session.ConnectionId);
+        }
 
         /// <summary>
         /// The place of one NTP channel among those of its connection, given back once.
         /// </summary>
-        private sealed class NTPOverSSHChannel(NTSServer  Server,
-                                               String     ConnectionId,
-                                               Int32      Number)
+        private sealed class NTPOverSSHChannel(NTSServer      Server,
+                                               SSHConnection  Connection,
+                                               Int32          Number)
         {
 
             private Int32 released;
@@ -1677,26 +1695,31 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             public void Release()
             {
                 if (System.Threading.Interlocked.Exchange(ref released, 1) == 0)
-                    Server.ReleaseNTPOverSSHChannel(ConnectionId);
+                    Server.ReleaseNTPOverSSHChannel(Connection);
             }
 
         }
 
-        private NTPOverSSHChannel TakeNTPOverSSHChannel(String ConnectionId)
+        private NTPOverSSHChannel TakeNTPOverSSHChannel(SshSessionInfo Session)
+        {
 
-            => new (this,
-                    ConnectionId,
-                    ntpOverSSHChannelsPerConnection.AddOrUpdate(ConnectionId, 1, (_, count) => count + 1));
+            var connection = SSHConnection.Of(Session);
 
-        private void ReleaseNTPOverSSHChannel(String ConnectionId)
+            return new (this,
+                        connection,
+                        ntpOverSSHChannelsPerConnection.AddOrUpdate(connection, 1, (_, count) => count + 1));
+
+        }
+
+        private void ReleaseNTPOverSSHChannel(SSHConnection Connection)
         {
 
             // Removed only once it counts nothing, so a busy connection keeps its count.
-            while (ntpOverSSHChannelsPerConnection.TryGetValue(ConnectionId, out var count))
+            while (ntpOverSSHChannelsPerConnection.TryGetValue(Connection, out var count))
             {
                 if (count <= 1
-                        ? ntpOverSSHChannelsPerConnection.TryRemove(new KeyValuePair<String, Int32>(ConnectionId, count))
-                        : ntpOverSSHChannelsPerConnection.TryUpdate(ConnectionId, count - 1, count))
+                        ? ntpOverSSHChannelsPerConnection.TryRemove(new KeyValuePair<SSHConnection, Int32>(Connection, count))
+                        : ntpOverSSHChannelsPerConnection.TryUpdate(Connection, count - 1, count))
                     break;
             }
 
