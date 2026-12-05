@@ -1597,15 +1597,121 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// (section 10.4). T2 is read once the last octet of a request has been read, before it is
         /// looked at, as for a datagram.
         /// </para>
+        /// <para>
+        /// The channel is counted against <see cref="MaxNTPOverSSHChannelsPerConnection"/> once
+        /// this runs, and the SSH server runs the handler of every channel on a task of its own:
+        /// of two channels opened one right after the other, the later can be counted first, and
+        /// the earlier be the one ended. A subsystem factory that counts as the subsystem is asked
+        /// for, as this server's own SSH listener does, uses <see cref="NTPOverSSHHandlerFor"/>.
+        /// </para>
         /// </remarks>
         /// <param name="Context">The session and the channel of the subsystem.</param>
         /// <param name="CancellationToken">Fires when the channel is closed or the SSH server stops.</param>
-        public async ValueTask ServeNTPOverSSHAsync(SshSubsystemContext  Context,
-                                                    CancellationToken    CancellationToken)
+        public ValueTask ServeNTPOverSSHAsync(SshSubsystemContext  Context,
+                                              CancellationToken    CancellationToken)
+
+            => ServeNTPOverSSHAsync(Context,
+                                    CancellationToken,
+                                    TakeNTPOverSSHChannel(Context.Session.ConnectionId));
+
+        #endregion
+
+        #region NTPOverSSHHandlerFor(Session, SessionEnds)
+
+        /// <summary>
+        /// The handler of one channel of the subsystem <see cref="NTP.NTPOverSSH.SubsystemName"/>,
+        /// counted against <see cref="MaxNTPOverSSHChannelsPerConnection"/> now, while the subsystem
+        /// is asked for and before the SSH server confirms it - for a subsystem factory of Hermod's
+        /// SSH server, which asks it before it answers the request.
+        /// </summary>
+        /// <remarks>
+        /// A client opens its channels one after the other, each once the last was confirmed, so
+        /// counted here they are counted in the order they were opened: the one beyond the limit
+        /// is the last, as OpenSSH's MaxSessions refuses the last. Counted in the handler, which
+        /// the SSH server runs on a task of its own for every channel, the earlier of two channels
+        /// opened one right after the other could be the one ended.
+        /// A handler the SSH server never runs, because the confirmation could not be sent, gives
+        /// its place back when the connection ends.
+        /// </remarks>
+        /// <param name="Session">The session that asks for the subsystem.</param>
+        /// <param name="SessionEnds">Fires when the connection ends: the factory's token.</param>
+        public SshSubsystemHandler NTPOverSSHHandlerFor(SshSessionInfo     Session,
+                                                        CancellationToken  SessionEnds)
         {
 
-            var connectionId    = Context.Session.ConnectionId;
-            var channels        = ntpOverSSHChannelsPerConnection.AddOrUpdate(connectionId, 1, (_, count) => count + 1);
+            var channel = TakeNTPOverSSHChannel(Session.ConnectionId);
+
+            channel.UntilTheConnectionEnds = SessionEnds.Register(channel.Release);
+
+            return (Context, CancellationToken) => {
+                       channel.UntilTheConnectionEnds.Dispose();
+                       return ServeNTPOverSSHAsync(Context, CancellationToken, channel);
+                   };
+
+        }
+
+        #endregion
+
+        #region (private) TakeNTPOverSSHChannel(ConnectionId) / ReleaseNTPOverSSHChannel(ConnectionId)
+
+        /// <summary>
+        /// The place of one NTP channel among those of its connection, given back once.
+        /// </summary>
+        private sealed class NTPOverSSHChannel(NTSServer  Server,
+                                               String     ConnectionId,
+                                               Int32      Number)
+        {
+
+            private Int32 released;
+
+            /// <summary>
+            /// The channels of the connection, this one included, when it was counted.
+            /// </summary>
+            public Int32                         Number                  { get; } = Number;
+
+            /// <summary>
+            /// Gives the place back when the connection ends before the handler runs.
+            /// </summary>
+            public CancellationTokenRegistration UntilTheConnectionEnds  { get; set; }
+
+            public void Release()
+            {
+                if (System.Threading.Interlocked.Exchange(ref released, 1) == 0)
+                    Server.ReleaseNTPOverSSHChannel(ConnectionId);
+            }
+
+        }
+
+        private NTPOverSSHChannel TakeNTPOverSSHChannel(String ConnectionId)
+
+            => new (this,
+                    ConnectionId,
+                    ntpOverSSHChannelsPerConnection.AddOrUpdate(ConnectionId, 1, (_, count) => count + 1));
+
+        private void ReleaseNTPOverSSHChannel(String ConnectionId)
+        {
+
+            // Removed only once it counts nothing, so a busy connection keeps its count.
+            while (ntpOverSSHChannelsPerConnection.TryGetValue(ConnectionId, out var count))
+            {
+                if (count <= 1
+                        ? ntpOverSSHChannelsPerConnection.TryRemove(new KeyValuePair<String, Int32>(ConnectionId, count))
+                        : ntpOverSSHChannelsPerConnection.TryUpdate(ConnectionId, count - 1, count))
+                    break;
+            }
+
+        }
+
+        #endregion
+
+        #region (private) ServeNTPOverSSHAsync(Context, CancellationToken, Channel)
+
+        private async ValueTask ServeNTPOverSSHAsync(SshSubsystemContext  Context,
+                                                     CancellationToken    CancellationToken,
+                                                     NTPOverSSHChannel    Channel)
+        {
+
+            var channels        = Channel.Number;
 
             try
             {
@@ -1747,16 +1853,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             }
             finally
             {
-
-                // Removed only once it counts nothing, so a busy connection keeps its count.
-                while (ntpOverSSHChannelsPerConnection.TryGetValue(connectionId, out var count))
-                {
-                    if (count <= 1
-                            ? ntpOverSSHChannelsPerConnection.TryRemove(new KeyValuePair<String, Int32>(connectionId, count))
-                            : ntpOverSSHChannelsPerConnection.TryUpdate(connectionId, count - 1, count))
-                        break;
-                }
-
+                Channel.Release();
             }
 
         }
@@ -2476,7 +2573,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                                                       name == NTSKE_SSH.SubsystemName
                                                                                           ? ServeSSHSubsystemAsync
                                                                                           : name == NTP.NTPOverSSH.SubsystemName && NTPOverSSHEnabled
-                                                                                                ? ServeNTPOverSSHAsync
+                                                                                                ? NTPOverSSHHandlerFor(session, ct)
                                                                                                 : null
                                                                                   )
                                 }
