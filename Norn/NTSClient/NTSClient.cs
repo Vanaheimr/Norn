@@ -698,13 +698,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                  CancellationToken.None
                                              );
 
+                    // The delay ends early when the caller cancels, since its token is linked to
+                    // the caller's: that is no timeout, and a caller told one would take an
+                    // interruption for a server that did not answer.
                     if (await Task.WhenAny(tlsHandshakeTask, Task.Delay(timeout, timeoutCTS.Token)).ConfigureAwait(false) != tlsHandshakeTask)
-                        return NTSKEResult.Failed(
-                                   "TLS handshake timed out.",
-                                   NTSKEErrorCategory.TLSHandshake,
-                                   TakeTimingInfoSnapshot(),
-                                   ntsTlsClient.TLSInfo
-                               );
+                        return CancellationToken.IsCancellationRequested
+                                   ? NTSKEResult.Failed(
+                                         "NTS-KE operation canceled.",
+                                         NTSKEErrorCategory.Canceled,
+                                         TakeTimingInfoSnapshot(),
+                                         ntsTlsClient.TLSInfo
+                                     )
+                                   : NTSKEResult.Failed(
+                                         "TLS handshake timed out.",
+                                         NTSKEErrorCategory.TLSHandshake,
+                                         TakeTimingInfoSnapshot(),
+                                         ntsTlsClient.TLSInfo
+                                     );
 
                     try
                     {

@@ -111,6 +111,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                                CancellationToken:     CancellationToken
                                            );
 
+            // The client reports an interruption as a failed result rather than throwing:
+            // Ctrl-C is no answer from the server, and exits as an interruption.
+            CancellationToken.ThrowIfCancellationRequested();
+
             var json     = new JObject(
                                new JProperty("host",     hostname.Trimmed),
                                new JProperty("success",  result.Success)

@@ -126,6 +126,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                               ? null
                                               : await client.GetNTSKERecords(CancellationToken: CancellationToken);
 
+            // The client reports an interruption as a failed result rather than throwing, and a
+            // key exchange cut short by Ctrl-C is no answer from the server: the exit code is the
+            // one for an interruption, as it is when Ctrl-C comes between two queries.
+            CancellationToken.ThrowIfCancellationRequested();
+
             if (!plain)
             {
 
@@ -172,6 +177,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                        NTSKEResponse:      keyExchange,
                                        CancellationToken:  CancellationToken
                                    );
+
+                CancellationToken.ThrowIfCancellationRequested();
 
                 measurements.Add(Describe(result, Output, count > 1 ? i + 1 : null));
 

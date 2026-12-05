@@ -141,7 +141,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.CLI
 
                 var started  = System.Diagnostics.Stopwatch.GetTimestamp();
 
-                // Two queries, a minute apart: the interruption comes during the wait.
+                // Two queries, a minute apart: the interruption comes during the wait. On a
+                // machine under load it can come during the key exchange or the first query
+                // instead, which must end the same way; the two tests below make sure of it.
                 var exitCode = await Program.Run(
                                          [ "query", "127.0.0.1",
                                            "--port",     ntpPort.  ToString(),
@@ -156,6 +158,131 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.CLI
                 Assert.That(exitCode,                                               Is.EqualTo(Program.ExitInterrupted));
                 Assert.That(exitCode,                                               Is.EqualTo(130));
                 Assert.That(System.Diagnostics.Stopwatch.GetElapsedTime(started),   Is.LessThan(TimeSpan.FromSeconds(30)));
+
+            }
+            finally
+            {
+                await ntsServer.ShutdownAsync();
+            }
+
+        }
+
+        #endregion
+
+        #region AnInterruptedKeyExchangeIsNotAFailure(Command)
+
+        /// <summary>
+        /// Ctrl-C while the key exchange waits for a server that accepted the connection and
+        /// says nothing. The client reports the interruption as a failed result, not as an
+        /// exception, and the TLS handshake used to call it a timeout: the command must still
+        /// exit as interrupted, and not as though the server had failed to answer.
+        /// </summary>
+        [TestCase("query")]
+        [TestCase("ke")]
+        [Category("LocalIntegration")]
+        [NonParallelizable]
+        public async Task AnInterruptedKeyExchangeIsNotAFailure(String Command)
+        {
+
+            var silent = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            silent.Start();
+
+            var port     = ((IPEndPoint) silent.LocalEndpoint).Port;
+            var accepted = new List<TcpClient>();
+            var accept   = Task.Run(async () => {
+                               try
+                               {
+                                   while (true)
+                                       accepted.Add(await silent.AcceptTcpClientAsync());
+                               }
+                               catch (Exception)
+                               { }
+                           });
+
+            try
+            {
+
+                using var ctrlC   = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+                var started       = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                var exitCode      = await Program.Run(
+                                              [ Command, "127.0.0.1",
+                                                "--ke-port",  port.ToString(),
+                                                "--insecure",
+                                                "--ipv4",
+                                                "--timeout",  "60" ],
+                                              ctrlC.Token
+                                          );
+
+                Assert.That(exitCode,                                               Is.EqualTo(Program.ExitInterrupted));
+                Assert.That(System.Diagnostics.Stopwatch.GetElapsedTime(started),   Is.LessThan(TimeSpan.FromSeconds(30)));
+
+            }
+            finally
+            {
+                silent.Stop();
+                await accept;
+                foreach (var client in accepted)
+                    client.Dispose();
+            }
+
+        }
+
+        #endregion
+
+        #region AnInterruptedQueryRoundIsNotAFailure()
+
+        /// <summary>
+        /// Ctrl-C while the only query waits for an answer that does not come. The client
+        /// reports that as a failed query, which made the run one in which nothing was
+        /// answered: it must exit as interrupted instead.
+        /// </summary>
+        [Test]
+        [Category("LocalIntegration")]
+        [NonParallelizable]
+        public async Task AnInterruptedQueryRoundIsNotAFailure()
+        {
+
+            var ntsServer = await FreePorts.Start(() => new NTSServer(
+                                                            NTSKEPort:           FreePorts.TCP(),
+                                                            NTSPort:             FreePorts.UDP(),
+                                                            MasterKeysFilePath:  null
+                                                        ));
+
+            // The key exchange is answered; the queries go to a socket that reads nothing.
+            using var silent = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            silent.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+
+            try
+            {
+
+                using var ctrlC = new CancellationTokenSource();
+
+                var started  = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                var run      = Program.Run(
+                                   [ "query", "127.0.0.1",
+                                     "--port",     ((IPEndPoint) silent.LocalEndPoint!).Port.ToString(),
+                                     "--ke-port",  ntsServer.TCPPort.ToString(),
+                                     "--insecure",
+                                     "--ipv4",
+                                     "--count",    "1",
+                                     "--timeout",  "60" ],
+                                   ctrlC.Token
+                               );
+
+                // Interrupted once the query is on its way, whatever the key exchange took.
+                var request  = new Byte[2048];
+                var received = await silent.ReceiveAsync(request, SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.That(received, Is.GreaterThan(0), "no query reached the socket");
+
+                ctrlC.Cancel();
+
+                var exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.That(exitCode,                                               Is.EqualTo(Program.ExitInterrupted));
+                Assert.That(System.Diagnostics.Stopwatch.GetElapsedTime(started),   Is.LessThan(TimeSpan.FromSeconds(45)));
 
             }
             finally
