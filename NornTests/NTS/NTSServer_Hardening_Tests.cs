@@ -560,12 +560,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         /// server gives it its request timeout, tells it so, and the next client is
         /// served as if nothing had been.
         /// </summary>
+        /// <remarks>
+        /// The request timeout runs from the end of the server's handshake, and the half
+        /// request has to be there before it ends - else the server answers a request of
+        /// nothing, closes, and the half request that comes after is answered with a
+        /// reset, which takes the answer before it along. The first handshake of a
+        /// process, with all its code still to be compiled, took 5.7 s on a busy machine,
+        /// and more than 3 s straight after a build: so a whole request first, to a
+        /// server of its own with the default request timeout, which compiles client and
+        /// server alike, and 3 s for the request rather than 1.
+        /// </remarks>
         [Test]
         [Category("LocalIntegration")]
         public async Task NTSKE_AClientStallingMidRequestIsAnsweredAndLetGo()
         {
 
-            await using var server = await RunningServer.Start(NTSKERequestTimeout: TimeSpan.FromSeconds(1));
+            await using (var warmUp = await RunningServer.Start())
+                await AWholeRequestIsAnswered(warmUp);
+
+            await using var server = await RunningServer.Start(NTSKERequestTimeout: TimeSpan.FromSeconds(3));
 
             var stalled = new List<SslStream>();
 
@@ -586,21 +599,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 }
 
                 // Somebody else, meanwhile, with a whole request.
-                using (var tls = await server.Connect(SslProtocols.Tls13))
-                {
-
-                    await tls.WriteAsync(new Byte[] { 0x80, 0x01, 0x00, 0x02, 0x00, 0x00,     // Next Protocol: NTPv4
-                                                      0x80, 0x04, 0x00, 0x02, 0x00, 0x0f,     // AEAD: AES-SIV-CMAC-256
-                                                      0x80, 0x00, 0x00, 0x00 });              // End of Message
-                    await tls.FlushAsync();
-
-                    var response = new Byte[4096];
-                    var length   = await tls.ReadAtLeastAsync(response, 6, throwOnEndOfStream: false);
-
-                    Assert.That(length,                                                                     Is.GreaterThan(100), "Cookies were expected.");
-                    Assert.That(response[..6],                                                              Is.EqualTo(new Byte[] { 0x80, 0x01, 0x00, 0x02, 0x00, 0x00 }));
-
-                }
+                await AWholeRequestIsAnswered(server);
 
                 // The stalled ones are told that their request was no request.
                 foreach (var tls in stalled)
@@ -622,6 +621,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 foreach (var tls in stalled)
                     tls.Dispose();
             }
+
+        }
+
+        private static async Task AWholeRequestIsAnswered(RunningServer Server)
+        {
+
+            using var tls = await Server.Connect(SslProtocols.Tls13);
+
+            await tls.WriteAsync(new Byte[] { 0x80, 0x01, 0x00, 0x02, 0x00, 0x00,     // Next Protocol: NTPv4
+                                              0x80, 0x04, 0x00, 0x02, 0x00, 0x0f,     // AEAD: AES-SIV-CMAC-256
+                                              0x80, 0x00, 0x00, 0x00 });              // End of Message
+            await tls.FlushAsync();
+
+            var response = new Byte[4096];
+            var length   = await tls.ReadAtLeastAsync(response, 6, throwOnEndOfStream: false);
+
+            Assert.That(length,         Is.GreaterThan(100), "Cookies were expected.");
+            Assert.That(response[..6],  Is.EqualTo(new Byte[] { 0x80, 0x01, 0x00, 0x02, 0x00, 0x00 }));
 
         }
 
