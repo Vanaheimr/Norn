@@ -2283,6 +2283,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                     var requestData        = requestPacket.ToByteArray();
 
+                    var beforeSend             = TimeProvider.GetUtcNow().UtcDateTime;
                     var sendStopwatchTimestamp = Stopwatch.GetTimestamp();
 
                     if (OverSSH is not null)
@@ -2308,18 +2309,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                     requestSent = true;
 
-                    // T1 as this client computes with it, read after the send rather than
-                    // before, so the cost of building, sealing and writing the packet is not
-                    // charged to the way there. On UDP that cost is mostly the send itself: a
-                    // socket of its own for every query (RFC 9109) pays for its first datagram,
-                    // 150 µs and more on Windows against some 20 µs for the next, and charged
-                    // to the way there it put the offset 75 µs off on loopback. The request
-                    // still carries the reading from before the send, which the server echoes
-                    // and which matches the response to it.
+                    // T1 as this client computes with it, taken once the request is sent, so
+                    // the cost of building and sealing the packet is not charged to the way
+                    // there. On UDP it is the reading right before the send plus the send, up
+                    // to twice the shortest send seen (UDPSendTime): a socket of its own for
+                    // every query (RFC 9109) pays 100 to 250 µs on Windows for its first
+                    // datagram before it leaves, which read before the send put half into the
+                    // offset, while a stall once it has left, read after the send, made the
+                    // delay short and the offset wrong in just the samples the clock filter
+                    // keeps. Over SSH it is the reading after the write (section 10.6 of the
+                    // white paper "NTS Key Establishment over SSH"), used only in the
+                    // interleaved mode. The request still carries the reading from before it
+                    // was built, which the server echoes and which matches the response to it.
                     // In the interleaved mode it is also the client's half of what RFC 9769 is
                     // for: the value the *next* request will carry in its transmit field, and
                     // the one the measurement completed by the next response will use.
-                    var actualRequestTransmit       = NTPPacket.GetCurrentNTPTimestamp(TimeProvider);
+                    var afterSend                   = TimeProvider.GetUtcNow().UtcDateTime;
+                    var actualRequestTransmit       = NTPPacket.GetCurrentNTPTimestamp(OverSSH is null
+                                                                                           ? UDPSendTime.Shared.T1(beforeSend, afterSend)
+                                                                                           : afterSend);
 
                     // The first datagram that could not be accepted, and what to report
                     // for it. Both stay unused when a valid response arrives in time.

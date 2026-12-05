@@ -389,6 +389,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                 AccessState?.RecordQuery(TimeProvider.GetUtcNow());
 
+                var beforeSend             = TimeProvider.GetUtcNow().UtcDateTime;
                 var sendStopwatchTimestamp = Stopwatch.GetTimestamp();
 
                 if (OverSSH is not null)
@@ -402,7 +403,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                 requestSent = true;
 
-                var t1 = TimeProvider.GetUtcNow().UtcDateTime;
+                // T1, which NTPv5 does not carry in the request: on UDP the reading right
+                // before the send plus the send, up to twice the shortest send seen, so
+                // neither the first datagram of a fresh socket nor a stall once it has left
+                // goes into the offset (UDPSendTime); over SSH the reading after the write
+                // (section 10.6 of the white paper "NTS Key Establishment over SSH").
+                var afterSend = TimeProvider.GetUtcNow().UtcDateTime;
+                var t1        = OverSSH is null
+                                    ? UDPSendTime.Shared.T1(beforeSend, afterSend)
+                                    : afterSend;
 
                 NTPv5ResponseValidation? rejected = null;
 
