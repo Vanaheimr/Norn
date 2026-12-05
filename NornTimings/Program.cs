@@ -132,7 +132,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
                 Only where the marks are compiled in (Phases/NornTimings.Phases.csproj):
 
                   --keep-socket          One UDP socket for all queries, not one for each.
-                  --t1-after-the-send    Offset and delay computed with the clock as read after the send.
+                  --t1-after-the-send    T1 as the clock reads after the send, without the cap of twice the
+                                         shortest send (UDPSendTime).
                 """);
 
             return 2;
@@ -427,8 +428,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
             var interleavedOffsets  = new List<Double>();
             var interleavedDelays   = new List<Double>();
 
-            // --t1-after-the-send: from T1 as it is in the request to the clock as
-            // read after the send, and what offset and delay are with the former.
+            // From T1 as it is in the request to the T1 the client computed with - the
+            // reading before the send plus the send, capped at twice the shortest send, or
+            // with --t1-after-the-send the clock as read after it - and what offset and
+            // delay are with the former.
             var sendTook            = new List<Double>();
             var offsetsWithPacketT1 = new List<Double>();
             var delaysWithPacketT1  = new List<Double>();
@@ -477,8 +480,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
                         roundTripDelays.    Add(roundTripDelay.TotalMicroseconds);
                         stopwatchRoundTrips.Add(response.StopwatchRoundTripTime?.TotalMicroseconds ?? Double.NaN);
 
-                        // --t1-after-the-send: the client computed with the clock as read
-                        // after the send. The request's own T1 came back as the origin.
+                        // The client computed with T1 as taken once the request was sent
+                        // (see above). The request's own T1 came back as the origin.
                         if (response.RequestTransmitTimestamp is UInt64 afterTheSend)
                         {
 
@@ -549,7 +552,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
 
             if (sendTook.Count > 0)
             {
-                Line("T1 in the request -> the clock after the send",  sendTook.           ToArray());
+                Line("T1 in the request -> the T1 computed with",      sendTook.           ToArray());
                 Line("clock offset with the T1 in the request",        offsetsWithPacketT1.ToArray());
                 Line("round-trip delay with the T1 in the request",    delaysWithPacketT1. ToArray());
             }

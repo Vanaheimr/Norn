@@ -87,7 +87,7 @@ public sealed class InsertMarks : Microsoft.Build.Utilities.Task
                     C(6)),
 
         // 7: sent
-        Edit.After ("var actualRequestTransmit       = NTPPacket.GetCurrentNTPTimestamp(TimeProvider);",
+        Edit.After ("requestSent = true;",
                     C(7)),
 
         // 8: the response is here
@@ -150,10 +150,10 @@ public sealed class InsertMarks : Microsoft.Build.Utilities.Task
 
 
         // The counter-experiment --t1-after-the-send: offset and delay computed with the
-        // clock as read after the send, in the basic mode as in the interleaved one.
-        Edit.Replace("RequestTransmitTimestamp:   interleaved is not null ? actualRequestTransmit : null,",
-                     "RequestTransmitTimestamp:   interleaved is not null || " + Marks + ".T1AfterTheSend ? actualRequestTransmit : null,",
-                     Times: 2)
+        // clock as read after the send, without the cap of UDPSendTime - twice the shortest
+        // send seen - that keeps a stall once the datagram has left out of T1.
+        Edit.Replace("? UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime)",
+                     "? (" + Marks + ".T1AfterTheSend ? TimeProvider.GetUtcNow().UtcDateTime : UDPSendTime.Shared.T1(beforeSend, TimeProvider.GetUtcNow().UtcDateTime))")
 
     };
 

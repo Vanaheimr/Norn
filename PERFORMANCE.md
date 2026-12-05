@@ -252,11 +252,20 @@ read after the send, the same loopback gives an offset of -0.5 µs (10th to 90th
 percentile -5 to +4 µs) and a delay of 56 to 60 µs, which is the 40 to 65 µs a
 UDP round trip costs here at all.
 
-**T1 is still read before the send in the basic mode**, and not after it,
-although after is the more exact of the two here. A timestamp that is too early
-makes the delay too large, and an offset is never wrong by more than half the
-delay; one that is too late - a thread that is held up between the send and the
-clock - makes the delay too small and the sample look better than it is.
+**T1 in the basic mode is the reading before the send plus the send, up to
+twice the shortest send seen** (`UDPSendTime`, since Norn 706e72d), and neither
+of the two readings alone. A timestamp that is too early makes the delay too
+large, and an offset is never wrong by more than half the delay; one that is too
+late - a thread that is held up between the send and the clock - makes the delay
+too small and the sample look better than it is. Read after the send without a
+cap, as from e4f65a0 to 706e72d, T1 came after the server's T2 in 2 to 6 of 100
+queries on loopback, the response arrived during the same stall, and the clock
+filter of RFC 5905, which keeps the shortest delay, kept those samples in 8 to 27
+of 100 windows, up to 1 ms off. With the cap, a send of the usual cost counts in
+full and a stall counts as delay: in six runs of 400 the filter kept no such
+sample, and its error stayed below 0.07 ms. `--t1-after-the-send` still computes with
+the uncapped reading, for comparison. The measurement is the suite's
+`NtpOverSshAccuracyMeasurement`.
 
 
 ## What was not changed, and why
