@@ -39,10 +39,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     public partial class NTSServer
     {
 
-        #region (private) StartNTPOverTLS(Port)
+        #region (private) AcceptNTPOverTLSConnections(Listener)
 
         /// <summary>
-        /// Listen for NTP over TLS (BSI TR-03109-5 § 7) on the given port.
+        /// Accept NTP over TLS (BSI TR-03109-5 § 7) on the given listening socket - one of its
+        /// own, or one it was handed - until the server stops.
         /// </summary>
         /// <remarks>
         /// Every connection is admitted as one of NTS-KE is: by the access list of RFC 8633 § 5.1
@@ -50,21 +51,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <see cref="MaxNTSKEConnectionsPerClient"/> per client and by
         /// <see cref="MaxConcurrentNTSKEConnections"/> in all, counted apart from NTS-KE.
         /// </remarks>
-        private void StartNTPOverTLS(IPPort Port)
+        private Task AcceptNTPOverTLSConnections(Socket Listener)
         {
 
-            var listener = CreateSocket(SocketType.Stream, ProtocolType.Tcp);
+            var listener = Listener;
+            var token    = cts!.Token;
 
-            listener.Bind(new IPEndPoint(listenIPAddress, Port.ToUInt16()));
-            listener.Listen(backlog: Math.Max(64, MaxConcurrentNTSKEConnections));
-
-            ntpOverTLSSocket = listener;
-
-            DebugX.Log($"NTP-over-TLS Server started on port {Port}/TCP");
-
-            var token = cts!.Token;
-
-            ntpOverTLSLoopTask = Task.Run(async () => {
+            return Task.Run(async () => {
 
                 try
                 {
@@ -142,7 +135,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                     DebugX.Log($"Exception in the NTP-over-TLS accept loop: {e}");
                 }
 
-                try { listener.Close(); } catch { }
+                // A socket it was handed stays the caller's, and open for the next server made.
+                if (!IsInherited(listener))
+                {
+                    try { listener.Close(); } catch { }
+                }
 
             }, token);
 

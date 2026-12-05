@@ -24,8 +24,11 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.NTPOverTLS;
 
 #endregion
 
@@ -34,8 +37,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
     /// <summary>
     /// Sockets somebody else bound - systemd, for a .socket unit - and handed to the server:
-    /// NTP and NTS-KE are answered on them, nothing of its own is bound, and a shutdown leaves
-    /// them open, so that the next server made answers on them again.
+    /// NTP, NTS-KE, NTP over TLS and SSH are answered on them, nothing of its own is bound, and
+    /// a shutdown leaves them open, so that the next server made answers on them again.
     /// </summary>
     [TestFixture]
     [Category("LocalIntegration")]
@@ -155,6 +158,137 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region NTPOverTLSAndSSH_AreAnsweredOnTheSocketsHanded_AndAgainByTheNextServer()
+
+        /// <summary>
+        /// The listener of NTP over TLS and the SSH listener accept on sockets they were handed,
+        /// as NTS-KE does: their ports are those of the sockets, a client is answered over each,
+        /// and a server made after the first answers on them again.
+        /// </summary>
+        [Test]
+        public async Task NTPOverTLSAndSSH_AreAnsweredOnTheSocketsHanded_AndAgainByTheNextServer()
+        {
+
+            using var udp      = BoundUDP(System.Net.IPAddress.Loopback);
+            using var tls      = ListeningTCP(System.Net.IPAddress.Loopback);
+            using var ssh      = ListeningTCP(System.Net.IPAddress.Loopback);
+
+            var ntpPort        = IPPort.Parse(((IPEndPoint) udp.LocalEndPoint!).Port);
+            var tlsPort        = IPPort.Parse(((IPEndPoint) tls.LocalEndPoint!).Port);
+            var sshPort        = IPPort.Parse(((IPEndPoint) ssh.LocalEndPoint!).Port);
+
+            // The host key a service keeps from one start to the next, as its clients pin it.
+            var hostKey        = SshHostKey.GenerateEd25519();
+            var clientKey      = SshHostKey.GenerateEd25519();
+
+            for (var generation = 1; generation <= 2; generation++)
+            {
+
+                var server = new NTSServer(
+                                 NTSKEOverTLS:                false,
+                                 MasterKeysFilePath:          null,
+                                 SSHHostKeys:                 [ hostKey ],
+                                 SSHAuthenticator:            SshUserAuthenticator.ForAuthorizedKeys(clientKey.PublicKeyBlob),
+                                 InheritedNTPSockets:         [ udp ],
+                                 InheritedNTPOverTLSSockets:  [ tls ],
+                                 InheritedSSHSocket:          ssh
+                             );
+
+                Assert.That(server.NTPOverTLSPort, Is.EqualTo(tlsPort), "the NTP-over-TLS port is that of the socket handed");
+                Assert.That(server.SSHPort,        Is.EqualTo(sshPort), "the SSH port is that of the socket handed");
+
+                await server.Start();
+
+                try
+                {
+
+                    var tlsResult      = await new NTPOverTLSClient(
+                                                   "127.0.0.1",
+                                                   tlsPort,
+                                                   (sender, certificate, chain, client, policyErrors) => TLSValidationResult.Success(),
+                                                   Timeout: TimeSpan.FromSeconds(10)
+                                               ).QueryTime();
+
+                    Assert.That(tlsResult.Success, Is.True, $"server {generation}, NTP over TLS: {tlsResult}");
+
+                    await using var sshClient = await SSHClient.Connect(
+                                                          "127.0.0.1",
+                                                          sshPort,
+                                                          new SSHClientOptions {
+                                                              Username       = User_Id.Parse("ntske"),
+                                                              Credentials    = [ clientKey ],
+                                                              VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob)
+                                                          }
+                                                      );
+
+                    var ntsClient      = new NTSClient(
+                                             Hermod.DNS.DomainName.Localhost,
+                                             NTP_Port:             ntpPort,
+                                             IPVersionPreference:  IPVersionPreference.IPv4Only
+                                         );
+
+                    var ntsKEResult    = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+
+                    Assert.That(ntsKEResult.Success, Is.True, $"server {generation}, NTS-KE over SSH: {ntsKEResult.ErrorMessage}");
+
+                    var ntsQueryResult = await ntsClient.QueryTime(NTSKEResponse:  ntsKEResult.Response!,
+                                                                   Timeout:        TimeSpan.FromSeconds(10));
+
+                    Assert.That(ntsQueryResult.Success, Is.True, $"server {generation}, NTS: {ntsQueryResult.ErrorMessage}");
+
+                }
+                finally
+                {
+                    await server.DisposeAsync();
+                }
+
+                Assert.That(tls.LocalEndPoint, Is.Not.Null, $"server {generation} closed the NTP-over-TLS socket it was handed");
+                Assert.That(ssh.LocalEndPoint, Is.Not.Null, $"server {generation} closed the SSH socket it was handed");
+
+            }
+
+        }
+
+        #endregion
+
+        #region AnSSHSocketHanded_WithoutAnAuthenticator_IsRefused()
+
+        /// <summary>
+        /// A socket handed for SSH is an SSH listener as a port of its own is, and who may log in
+        /// to it is never a default either.
+        /// </summary>
+        [Test]
+        public void AnSSHSocketHanded_WithoutAnAuthenticator_IsRefused()
+        {
+
+            using var ssh = ListeningTCP(System.Net.IPAddress.Loopback);
+
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedSSHSocket: ssh));
+
+        }
+
+        #endregion
+
+        #region ASocketHandedToTwoListeners_IsRefused()
+
+        /// <summary>
+        /// One socket handed for two listeners would have each take the other's connections.
+        /// </summary>
+        [Test]
+        public void ASocketHandedToTwoListeners_IsRefused()
+        {
+
+            using var tcp           = ListeningTCP(System.Net.IPAddress.Loopback);
+            var       authenticator = SshUserAuthenticator.ForAuthorizedKeys(SshHostKey.GenerateEd25519().PublicKeyBlob);
+
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ tcp ], InheritedNTPOverTLSSockets: [ tcp ]));
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ tcp ], InheritedSSHSocket: tcp, SSHAuthenticator: authenticator));
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPOverTLSSockets: [ tcp ], InheritedSSHSocket: tcp, SSHAuthenticator: authenticator));
+
+        }
+
+        #endregion
+
         #region AnIPv4Client_OnASocketOfBothFamilies_IsAnswered()
 
         /// <summary>
@@ -202,6 +336,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
             Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPSockets:   [ tcp ]));
             Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTSKESockets: [ udp ]));
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedNTPOverTLSSockets: [ udp ]));
+            Assert.Throws<ArgumentException>(() => new NTSServer(MasterKeysFilePath: null, InheritedSSHSocket: udp,
+                                                                 SSHAuthenticator: SshUserAuthenticator.ForAuthorizedKeys(SshHostKey.GenerateEd25519().PublicKeyBlob)));
 
         }
 

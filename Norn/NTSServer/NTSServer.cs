@@ -129,8 +129,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         private                  CancellationTokenSource?                 cts;
         private                  Task[]                                   tcpLoopTasks   = [];
         private                  Task[]                                   udpLoopTasks   = [];
-        private                  Socket?                                  ntpOverTLSSocket;
-        private                  Task?                                    ntpOverTLSLoopTask;
+        private                  Socket[]                                 ntpOverTLSSockets   = [];
+        private                  Task[]                                   ntpOverTLSLoopTasks = [];
         private readonly         SemaphoreSlim                            ntpOverTLSConnectionSemaphore;
         private readonly         ConcurrentDictionary<System.Net.IPAddress, Int32>  ntpOverTLSConnectionsPerClient = [];
 
@@ -285,7 +285,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         public IPPort            UDPPort         { get; }      = IPPort.NTP;
 
         /// <summary>
-        /// The TCP port of the SSH listener for NTS-KE over SSH, or null when this server has none.
+        /// The TCP port of the SSH listener for NTS-KE over SSH, or null when this server has none:
+        /// the one bound, or that of <see cref="InheritedSSHSocket"/> where it was handed one.
         /// </summary>
         /// <remarks>
         /// Without a listener of its own the server can still answer NTS-KE over SSH on somebody
@@ -363,6 +364,30 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// They stay the caller's, as <see cref="InheritedNTPSockets"/> do.
         /// </remarks>
         public IReadOnlyList<Socket>  InheritedNTSKESockets        { get; }
+
+        /// <summary>
+        /// The listening TCP sockets somebody else bound - systemd, for a .socket unit - that
+        /// NTP over TLS is accepted on instead of binding <see cref="NTPOverTLSPort"/>; none
+        /// where it binds its own.
+        /// </summary>
+        /// <remarks>
+        /// They stay the caller's, as <see cref="InheritedNTPSockets"/> do.
+        /// </remarks>
+        public IReadOnlyList<Socket>  InheritedNTPOverTLSSockets   { get; }
+
+        /// <summary>
+        /// The listening TCP socket somebody else bound - systemd, for a .socket unit - that the
+        /// SSH listener accepts on instead of binding <see cref="SSHPort"/>, or null where it
+        /// binds its own.
+        /// </summary>
+        /// <remarks>
+        /// One, and not a list: the limits of the SSH listener - how many connections, how many
+        /// of them not logged in yet - are those of one SSH server, and a server for each socket
+        /// would multiply them. A socket on [::] with IPv4 mapped takes both families, as
+        /// systemd binds one for "ListenStream=22". It stays the caller's, as
+        /// <see cref="InheritedNTPSockets"/> do.
+        /// </remarks>
+        public Socket?                InheritedSSHSocket           { get; }
 
         /// <summary>
         /// The clock this server reads and reports.
@@ -531,7 +556,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         /// <summary>
         /// The TCP port of NTP over TLS after chapter 7 of BSI TR-03109-5, or none, which is the
-        /// default: NTPv4 requests of 48 octets, answered in the TLS connection they came in.
+        /// default: NTPv4 requests of 48 octets, answered in the TLS connection they came in. The
+        /// one bound, or that of the first socket in <see cref="InheritedNTPOverTLSSockets"/>
+        /// where it was handed sockets.
         /// </summary>
         /// <remarks>
         /// The listener shows the certificate NTS-KE over TLS shows - see <see cref="RenewTLSIdentity"/>.
@@ -697,6 +724,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <param name="MaxNTPOverSSHChannelsPerConnection">How many NTP channels one SSH connection may have open (default: 2).</param>
         /// <param name="InheritedNTPSockets">UDP sockets somebody else bound - systemd, for a .socket unit - to answer NTP on instead of binding <paramref name="NTSPort"/>; they are never closed here, and the port of the first is <see cref="UDPPort"/> (default: none).</param>
         /// <param name="InheritedNTSKESockets">Listening TCP sockets somebody else bound to accept NTS-KE over TLS on instead of binding <paramref name="NTSKEPort"/>; they are never closed here, and the port of the first is <see cref="TCPPort"/> (default: none).</param>
+        /// <param name="InheritedNTPOverTLSSockets">Listening TCP sockets somebody else bound to accept NTP over TLS on instead of binding <paramref name="NTPOverTLSPort"/>; they are never closed here, the port of the first is <see cref="NTPOverTLSPort"/>, and NTP over TLS is served where there is one (default: none).</param>
+        /// <param name="InheritedSSHSocket">A listening TCP socket somebody else bound for the SSH listener to accept on instead of binding <paramref name="SSHPort"/>; it is never closed here, its port is <see cref="SSHPort"/>, and it needs <paramref name="SSHAuthenticator"/> as <paramref name="SSHPort"/> does (default: none).</param>
         public NTSServer(I18NString?        Description    = null,
                          IPPort?            NTSKEPort      = null,
                          IPPort?            NTSPort        = null,
@@ -744,11 +773,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                          TimeSpan?                 NTPOverSSHIdleTimeout  = null,
                          Int32?                    MaxNTPOverSSHChannelsPerConnection = null,
                          IEnumerable<Socket>?      InheritedNTPSockets    = null,
-                         IEnumerable<Socket>?      InheritedNTSKESockets  = null)
+                         IEnumerable<Socket>?      InheritedNTSKESockets  = null,
+                         IEnumerable<Socket>?      InheritedNTPOverTLSSockets = null,
+                         Socket?                   InheritedSSHSocket     = null)
         {
 
             var inheritedNTPSockets   = InheritedNTPSockets?.  Distinct().ToArray() ?? [];
             var inheritedNTSKESockets = InheritedNTSKESockets?.Distinct().ToArray() ?? [];
+            var inheritedNTPOverTLSSockets = InheritedNTPOverTLSSockets?.Distinct().ToArray() ?? [];
 
             if (inheritedNTPSockets.Any(socket => socket.SocketType != SocketType.Dgram || socket.ProtocolType != ProtocolType.Udp))
                 throw new ArgumentException("NTP is answered on UDP sockets alone.",
@@ -757,6 +789,27 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             if (inheritedNTSKESockets.Any(socket => socket.SocketType != SocketType.Stream || socket.ProtocolType != ProtocolType.Tcp))
                 throw new ArgumentException("NTS-KE is accepted on TCP sockets alone.",
                                             nameof(InheritedNTSKESockets));
+
+            if (inheritedNTPOverTLSSockets.Any(socket => socket.SocketType != SocketType.Stream || socket.ProtocolType != ProtocolType.Tcp))
+                throw new ArgumentException("NTP over TLS is accepted on TCP sockets alone.",
+                                            nameof(InheritedNTPOverTLSSockets));
+
+            if (InheritedSSHSocket is not null && (InheritedSSHSocket.SocketType != SocketType.Stream || InheritedSSHSocket.ProtocolType != ProtocolType.Tcp))
+                throw new ArgumentException("SSH is accepted on a TCP socket alone.",
+                                            nameof(InheritedSSHSocket));
+
+            // A socket accepts for one listener: handed to two, each would take the other's
+            // connections, and a client asking for NTS-KE could be answered with NTP over TLS.
+            var inheritedTCPSockets = inheritedNTSKESockets.Concat(inheritedNTPOverTLSSockets).
+                                                            Concat(InheritedSSHSocket is not null ? [ InheritedSSHSocket ] : Array.Empty<Socket>()).
+                                                            ToArray();
+
+            if (inheritedTCPSockets.Distinct().Count() != inheritedTCPSockets.Length)
+                throw new ArgumentException("A socket handed accepts for one listener alone: NTS-KE over TLS, NTP over TLS or SSH.",
+                                            nameof(InheritedSSHSocket));
+
+            NTPOverTLSPort = PortOf(inheritedNTPOverTLSSockets) ?? NTPOverTLSPort;
+            SSHPort        = PortOf(InheritedSSHSocket is not null ? [ InheritedSSHSocket ] : []) ?? SSHPort;
 
             if (NTPOverTLSClientCertificateValidator is not null && !NTPOverTLSPort.HasValue)
                 throw new ArgumentException("A validator of NTP-over-TLS client certificates needs an NTP-over-TLS port to judge them on.",
@@ -828,6 +881,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             this.EnableDualStack              = EnableDualStack;
             this.InheritedNTPSockets          = inheritedNTPSockets;
             this.InheritedNTSKESockets        = inheritedNTSKESockets;
+            this.InheritedNTPOverTLSSockets   = inheritedNTPOverTLSSockets;
+            this.InheritedSSHSocket           = InheritedSSHSocket;
             this.masterKeysFilePath           = MasterKeysFilePath;
             this.MasterKeyLifetime            = MasterKeyLifetime            ?? TimeSpan.FromDays(1);
             this.MasterKeyRotationGracePeriod = MasterKeyRotationGracePeriod ?? TimeSpan.FromDays(7);
@@ -2360,7 +2415,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             #region Start NTP-over-TLS server
 
             if (NTPOverTLSPort.HasValue)
-                StartNTPOverTLS(NTPOverTLSPort.Value);
+            {
+
+                ntpOverTLSSockets   = InheritedNTPOverTLSSockets.Count > 0
+                                          ? [ .. InheritedNTPOverTLSSockets ]
+                                          : [ Bound(SocketType.Stream, ProtocolType.Tcp, NTPOverTLSPort.Value) ];
+
+                DebugX.Log(InheritedNTPOverTLSSockets.Count > 0
+                               ? $"NTP-over-TLS Server accepts on {ntpOverTLSSockets.Length} socket(s) it was handed: {String.Join(", ", ntpOverTLSSockets.Select(socket => socket.LocalEndPoint))}/TCP"
+                               : $"NTP-over-TLS Server started on port {NTPOverTLSPort}/TCP");
+
+                ntpOverTLSLoopTasks = [ .. ntpOverTLSSockets.Select(AcceptNTPOverTLSConnections) ];
+
+            }
 
             #endregion
 
@@ -2409,15 +2476,26 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                 }
                             );
 
-                await sshServer.StartAsync(
-                          new IPSocket(
-                              ListenIPAddress,
-                              SSHPort.Value
-                          ),
-                          CancellationToken
-                      ).ConfigureAwait(false);
+                // A socket it was handed stays the caller's: Hermod's SSH server stops accepting
+                // on it, and leaves it open.
+                if (InheritedSSHSocket is not null)
+                    await sshServer.StartAsync(
+                              InheritedSSHSocket,
+                              CancellationToken
+                          ).ConfigureAwait(false);
 
-                DebugX.Log($"NTS-KE over SSH started on port {SSHPort}/TCP");
+                else
+                    await sshServer.StartAsync(
+                              new IPSocket(
+                                  ListenIPAddress,
+                                  SSHPort.Value
+                              ),
+                              CancellationToken
+                          ).ConfigureAwait(false);
+
+                DebugX.Log(InheritedSSHSocket is not null
+                               ? $"NTS-KE over SSH accepts on the socket it was handed: {InheritedSSHSocket.LocalEndPoint}/TCP"
+                               : $"NTS-KE over SSH started on port {SSHPort}/TCP");
 
             }
 
@@ -2488,8 +2566,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         private Boolean IsInherited(Socket Socket)
 
-            => InheritedNTPSockets.  Contains(Socket) ||
-               InheritedNTSKESockets.Contains(Socket);
+            => InheritedNTPSockets.       Contains(Socket) ||
+               InheritedNTSKESockets.     Contains(Socket) ||
+               InheritedNTPOverTLSSockets.Contains(Socket);
 
         #endregion
 
@@ -2956,12 +3035,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             // Its own sockets are closed. Those it was handed are not: the cancellation ends
             // what waits on them, and they stay open for the next server made.
-            foreach (var socket in udpSockets.Concat(tcpSockets).Where(socket => !IsInherited(socket)))
+            foreach (var socket in udpSockets.Concat(tcpSockets).Concat(ntpOverTLSSockets).Where(socket => !IsInherited(socket)))
             {
                 try { socket.Close(); } catch { }
             }
-
-            try { ntpOverTLSSocket?.Close(); } catch { }
 
             foreach (var connection in ntpOverTLSConnections.Keys)
             {
@@ -2976,9 +3053,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             var listenerTasks = udpLoopTasks.
                                 Concat(tcpLoopTasks).
-                                Append(ntpOverTLSLoopTask).
-                                Where(task => task is not null).
-                                Select(task => task!).
+                                Concat(ntpOverTLSLoopTasks).
                                 ToArray();
 
             if (listenerTasks.Length > 0)
@@ -3006,18 +3081,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             cts?.Dispose();
             cts          = null;
-            foreach (var socket in udpSockets.Concat(tcpSockets).Where(socket => !IsInherited(socket)))
+            foreach (var socket in udpSockets.Concat(tcpSockets).Concat(ntpOverTLSSockets).Where(socket => !IsInherited(socket)))
             {
                 try { socket.Dispose(); } catch { }
             }
 
-            udpSockets   = [];
-            tcpSockets   = [];
-            udpLoopTasks = [];
-            tcpLoopTasks = [];
-            try { ntpOverTLSSocket?.Dispose(); } catch { }
-            ntpOverTLSSocket   = null;
-            ntpOverTLSLoopTask = null;
+            udpSockets          = [];
+            tcpSockets          = [];
+            ntpOverTLSSockets   = [];
+            udpLoopTasks        = [];
+            tcpLoopTasks        = [];
+            ntpOverTLSLoopTasks = [];
 
         }
 
