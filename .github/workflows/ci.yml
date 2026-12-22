@@ -41,13 +41,17 @@ jobs:
           repository: Vanaheimr/Hermod
           path: Hermod
 
-      # Styx with its submodule: its CBOR, the SI units and the metrology live in
-      # libs/MetrologicalCBOR.NET, which is empty without it.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/Styx
           path: Styx
-          submodules: true
+
+      # Styx's own sibling: its CBOR, the SI units and the metrology live there,
+      # and Styx.csproj references ..\..\MetrologicalCBOR.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/MetrologicalCBOR.NET
+          path: MetrologicalCBOR.NET
 
       # Hermod carries FontAwesome icon files whose paths exceed MAX_PATH once nested
       # under the runner's workspace. Without this its checkout can fail with "Filename
