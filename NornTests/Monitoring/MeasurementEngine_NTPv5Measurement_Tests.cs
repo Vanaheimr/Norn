@@ -185,6 +185,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
 
             Assert.That(first.Success, Is.True, first.ErrorMessage?.ToString());
 
+            // Counted once a response has been sent: the client may have read it before.
+            var authenticatedSent   = await Settled.Until(() => withNTPv5!.Metrics.NTPv5AuthenticatedResponsesSent, sent => sent >= 3);
+
             Assert.Multiple(() => {
 
                 Assert.That(first.NTSKE?.NTPVersion,                  Is.EqualTo((Byte) 5));
@@ -201,7 +204,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(second.PreflightSent,                     Is.True);
                 Assert.That(second.NTP?.NTPVersion,                   Is.EqualTo((Byte) 5));
 
-                Assert.That(withNTPv5!.Metrics.NTPv5AuthenticatedResponsesSent, Is.GreaterThanOrEqualTo(3), "two measurements and a preflight");
+                Assert.That(authenticatedSent,                        Is.GreaterThanOrEqualTo(3), "two measurements and a preflight");
 
             });
 

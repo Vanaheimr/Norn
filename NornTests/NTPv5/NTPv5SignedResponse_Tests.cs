@@ -112,6 +112,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             Assert.That(result.Success, Is.True, result.ErrorMessage);
 
+            // Counted once the signed response has been sent: the client may have read it before.
+            var signedSent    = await Settled.Until(() => withKey.Metrics.NTPSignedResponsesSent, sent => sent - before >= 1);
+
             Assert.Multiple(() => {
 
                 Assert.That(result.IsAuthenticated,                             Is.True);
@@ -125,7 +128,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                 Assert.That(result.Measurement,                                 Is.Not.Null, "the first response is the measurement");
                 Assert.That(result.NewCookies,                                  Is.GreaterThanOrEqualTo(1), "the room of the signature costs no cookie");
 
-                Assert.That(withKey.Metrics.NTPSignedResponsesSent,             Is.EqualTo(before + 1));
+                Assert.That(signedSent,                                         Is.EqualTo(before + 1));
 
             });
 
@@ -270,10 +273,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                                                    keyExchange.C2SKey,
                                                    keyExchange.S2CKey);
 
+            var before        = withKey!.Metrics.NTPSignedResponsesSent;
+
             var result        = await client.QueryNTPv5(NTSKEResponse:        forged,
                                                         SignedResponseMode:   SignedResponseMode.Scheduled,
                                                         SignedResponseKeyId:  7,
                                                         Timeout:              TimeSpan.FromSeconds(5));
+
+            // Counted before this test ends: a count that comes later is taken for that of the next one.
+            await Settled.Until(() => withKey.Metrics.NTPSignedResponsesSent, sent => sent - before >= 1);
 
             Assert.Multiple(() => {
                 Assert.That(result.Success,                                     Is.False);
