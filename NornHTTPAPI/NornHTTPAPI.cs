@@ -75,14 +75,6 @@ namespace org.GraphDefined.Vanaheimr.Norn.HTTPAPI
 
         #region Properties
 
-
-        /// <summary>
-        /// Send debug information via HTTP Server Sent Events.
-        /// Always null: this API does not set up an event source.
-        /// </summary>
-        public HTTPEventSource<JObject>?                    DebugLog                { get; }
-
-
         public HTTPAPILogger?                               Logger                  { get; set; }
 
         public NTSServer                                    NTSServer               { get; }

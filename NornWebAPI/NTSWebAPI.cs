@@ -66,7 +66,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         public     const            String              HTTPRoot                  = "org.graphdefined.vanaheimr.norn.WebAPI.HTTPRoot.";
 
 
-        public static readonly      HTTPEventSource_Id  DebugLogId                = HTTPEventSource_Id.Parse($"Norn{Version.String}_debugLog");
+        public static readonly      HTTPEventSource_Id  DefaultDebugLogId         = HTTPEventSource_Id.Parse($"Norn{Version.String}_debugLog");
 
 
         private readonly ConcurrentDictionary<DateTimeOffset, MeasurementRound>  measurementRounds = [];
@@ -77,10 +77,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
 
 
         /// <summary>
-        /// Send debug information via HTTP Server Sent Events.
-        /// Always null: this API does not set up an event source.
+        /// The HTTP URI prefix of the web pages.
         /// </summary>
-        public HTTPEventSource<JObject>?                    DebugLog                { get; }
+        public HTTPPath                                     OverlayURLPathPrefix    { get; }
+
+        /// <summary>
+        /// Make use of HTTP Server Sent Events for debug information.
+        /// </summary>
+        public ServiceSettings                              UseHTTPSSE              { get; }
+
+        /// <summary>
+        /// Debug information via HTTP Server Sent Events.
+        /// </summary>
+        /// <remarks>
+        /// It is always there to submit events to, but can be read
+        /// via HTTP only when <see cref="UseHTTPSSE"/> is not disabled.
+        /// </remarks>
+        public HTTPEventSource<JObject>                     DebugLog                { get; }
 
 
         public NornHTTPAPI                                  HTTPAPI                 { get; }
@@ -163,7 +176,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         /// <summary>
         /// Attach the Norn WebAPI to the given HTTP server.
         /// </summary>
-        /// <param name="NTSServer">The NTS server.</param>
+        /// <param name="HTTPAPI">The Norn HTTP API.</param>
+        /// <param name="OverlayURLPathPrefix">The HTTP URI prefix of the debug log, below the prefix of the HTTP API.</param>
+        /// <param name="UseHTTPSSE">Whether the debug log can be read via HTTP Server Sent Events, and whether only by authenticated users. Disabled by default.</param>
+        /// <param name="DebugLogId">The identification of the debug log.</param>
         public NTSWebAPI(NornHTTPAPI              HTTPAPI,
 
                          HTTPPath?                OverlayURLPathPrefix   = null,
@@ -212,6 +228,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         {
 
             this.HTTPAPI               = HTTPAPI;
+            this.OverlayURLPathPrefix  = HTTPAPI.URLPathPrefix + OverlayURLPathPrefix;
+
+            this.UseHTTPSSE            = UseHTTPSSE ?? ServiceSettings.Disabled;
+
+            this.DebugLog              = HTTPBaseAPI.HTTPBaseAPI.AddJSONEventSource(
+                                             EventSourceId:            DebugLogId ?? DefaultDebugLogId,
+                                             MaxNumberOfCachedEvents:  1000,
+                                             RetryInterval:            TimeSpan.FromSeconds(5),
+                                             EnableLogging:            true,
+                                             LogfilePrefix:            this.LoggingPath + "HTTPSSEs" + Path.DirectorySeparatorChar
+                                         );
 
 
             RegisterURLTemplates();
@@ -348,6 +375,71 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
                         }.AsImmutable)
 
             );
+
+            #endregion
+
+
+            #region GET ~/debugLog
+
+            if (UseHTTPSSE != ServiceSettings.Disabled)
+            {
+
+                HTTPAPI.HTTPBaseAPI.MapJSONEventSource(
+                    DebugLog,
+                    OverlayURLPathPrefix + "debugLog",
+                    RequireAuthentication:  UseHTTPSSE == ServiceSettings.RequiresAuthentication
+                );
+
+                HTTPAPI.HTTPBaseAPI.AddHandler(
+
+                    HTTPMethod.GET,
+                    OverlayURLPathPrefix + "debug",
+                    HTTPContentType.Text.HTML_UTF8,
+                    HTTPDelegate: request => {
+
+                        #region Check authentication
+
+                        if (request.User is null &&
+                            UseHTTPSSE == ServiceSettings.RequiresAuthentication)
+                        {
+
+                            return Task.FromResult(
+                                       new HTTPResponse.Builder(request) {
+                                           HTTPStatusCode             = HTTPStatusCode.Unauthorized,
+                                           Server                     = HTTPServiceName,
+                                           Date                       = Timestamp.Now,
+                                           AccessControlAllowOrigin   = "*",
+                                           AccessControlAllowMethods  = [ HTTPMethod.GET ],
+                                           AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
+                                           Connection                 = ConnectionType.Close,
+                                           Vary                       = "Accept"
+                                       }.AsImmutable
+                                   );
+
+                        }
+
+                        #endregion
+
+                        return Task.FromResult(
+                                   new HTTPResponse.Builder(request) {
+                                       HTTPStatusCode             = HTTPStatusCode.OK,
+                                       Server                     = HTTPServiceName,
+                                       Date                       = Timestamp.Now,
+                                       AccessControlAllowOrigin   = "*",
+                                       AccessControlAllowMethods  = [ HTTPMethod.GET ],
+                                       AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
+                                       ContentType                = HTTPContentType.Text.HTML_UTF8,
+                                       Content                    = MixWithHTMLTemplate("debugLog.debugLog.shtml").ToUTF8Bytes(),
+                                       Connection                 = ConnectionType.KeepAlive,
+                                       Vary                       = "Accept"
+                                   }.AsImmutable
+                               );
+
+                    }
+
+                );
+
+            }
 
             #endregion
 

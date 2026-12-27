@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\Hermod\Hermod\Hermod.csproj" />
     <ProjectReference Include="..\Norn\Norn.csproj" />
     <ProjectReference Include="..\NornCLI\NornCLI.csproj" />
+    <ProjectReference Include="..\NornWebAPI\NornWebAPI.csproj" />
   </ItemGroup>
 
 </Project>

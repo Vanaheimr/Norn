@@ -88,8 +88,9 @@ jobs:
         working-directory: Norn
         run: dotnet build NornTests/NornTests.csproj --configuration Release
 
-      # The tests reference none of these four, so without this step nobody notices when a change in
-      # Norn or Hermod breaks them. They have no tests: this says that they compile, no more.
+      # The tests reference the web API and the HTTP API below it, and of those only the debug log.
+      # They do not reference the two of the drone, so without this step nobody notices when a change
+      # in Norn or Hermod breaks these: this says that they compile, no more.
       # bash on both legs, as it stops at the first build that fails.
       - name: Build the API projects
         working-directory: Norn
