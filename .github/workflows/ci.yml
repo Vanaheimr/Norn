@@ -13,14 +13,34 @@ concurrency:
 
 jobs:
   build-and-test:
-    # windows-latest, matching Styx and Hermod. Norn itself looks platform-neutral, but
-    # it is built on Hermod, whose workflow stays on Windows for good reasons of its own
-    # (PerformanceCounter, IO.Ports, and certificate chain building differing between the
-    # Windows and OpenSSL backends). Testing Norn on a platform Hermod is not tested on
-    # would be measuring an untested combination. Linux is worth adding as a second
-    # matrix entry once someone has seen it pass.
-    runs-on: windows-latest
+    # Windows and Debian 13, the two legs of NTSConformanceTests. TLS 1.3 and the exporter
+    # of RFC 8915 §5.1 go through SChannel on the one and OpenSSL on the other, and sockets
+    # and the clock differ as well. Hermod's own workflow stays on Windows, so what is red
+    # on Debian alone may also be Hermod's.
+    #
+    # fail-fast is off: red on exactly one platform is worth knowing, and one leg must not
+    # cancel the other. `leg` names the runs, as the Linux one runs on ubuntu-latest but
+    # is Debian 13.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            leg: windows-latest
+          - os: ubuntu-latest
+            container: debian:13
+            leg: debian-13-container
+    name: build-and-test (${{ matrix.leg }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
+      # What a bare debian:13 lacks: git for the checkouts, curl for setup-dotnet, and ICU,
+      # OpenSSL, libstdc++ and tzdata for .NET. openssh-client is for NTSKE_OpenSSH_Tests,
+      # which skip themselves where there is no ssh.
+      - name: Install git and the .NET prerequisites (Debian container)
+        if: runner.os == 'Linux'
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 openssh-client tzdata
+
       # This repository cannot be built on its own. Norn.csproj and NornTests.csproj
       # reference ..\..\Hermod\Hermod\Hermod.csproj — a SIBLING directory — and Hermod in
       # turn references ..\..\Styx\Styx\Styx.csproj. There are no submodules, so all three
@@ -56,7 +76,8 @@ jobs:
       # Hermod carries FontAwesome icon files whose paths exceed MAX_PATH once nested
       # under the runner's workspace. Without this its checkout can fail with "Filename
       # too long" and leave a half-populated tree — seen for real on a local clone.
-      - name: Allow long paths
+      - name: Allow long paths (Windows)
+        if: runner.os == 'Windows'
         run: git config --system core.longpaths true
 
       - uses: actions/setup-dotnet@v6
@@ -66,6 +87,18 @@ jobs:
       - name: Build
         working-directory: Norn
         run: dotnet build NornTests/NornTests.csproj --configuration Release
+
+      # The tests reference none of these four, so without this step nobody notices when a change in
+      # Norn or Hermod breaks them. They have no tests: this says that they compile, no more.
+      # bash on both legs, as it stops at the first build that fails.
+      - name: Build the API projects
+        working-directory: Norn
+        shell: bash
+        run: |
+          dotnet build NornHTTPAPI/NornHTTPAPI.csproj --configuration Release
+          dotnet build NornWebAPI/NornWebAPI.csproj --configuration Release
+          dotnet build NornDroneHTTPAPI/NornDroneHTTPAPI.csproj --configuration Release
+          dotnet build NornDroneWebAPI/NornDroneWebAPI.csproj --configuration Release
 
       # The measuring program of PERFORMANCE.md is built and not run: its numbers mean
       # nothing on a hosted runner. What the build checks is the marks. They are put into
