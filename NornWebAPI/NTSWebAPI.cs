@@ -53,7 +53,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         /// <summary>
         /// The default HTTP URI prefix.
         /// </summary>
-        public new static readonly  HTTPPath            DefaultURLPathPrefix      = HTTPPath.Parse("webapi");
+        public     static readonly  HTTPPath            DefaultURLPathPrefix      = HTTPPath.Parse("webapi");
 
         /// <summary>
         /// The default HTTP service name.
@@ -63,7 +63,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         /// <summary>
         /// The HTTP root for embedded ressources.
         /// </summary>
-        public new const            String              HTTPRoot                  = "org.graphdefined.vanaheimr.norn.WebAPI.HTTPRoot.";
+        public     const            String              HTTPRoot                  = "org.graphdefined.vanaheimr.norn.WebAPI.HTTPRoot.";
 
 
         public static readonly      HTTPEventSource_Id  DebugLogId                = HTTPEventSource_Id.Parse($"Norn{Version.String}_debugLog");
@@ -78,8 +78,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
 
         /// <summary>
         /// Send debug information via HTTP Server Sent Events.
+        /// Always null: this API does not set up an event source.
         /// </summary>
-        public HTTPEventSource<JObject>                     DebugLog                { get; }
+        public HTTPEventSource<JObject>?                    DebugLog                { get; }
 
 
         public NornHTTPAPI                                  HTTPAPI                 { get; }

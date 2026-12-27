@@ -265,7 +265,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Drone.HTTPAPI
                 Logger                    = new HTTPAPILogger(
                                                 this,
                                                 LoggingPath ?? AppContext.BaseDirectory,
-                                                LoggingContext,
+                                                LoggingContext ?? HTTPAPILogger.DefaultContext,
                                                 LogFileCreator:   LogfileCreator is not null
                                                                       ? LogfileCreator
                                                                       : (loggingPath,
