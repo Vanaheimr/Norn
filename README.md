@@ -140,7 +140,7 @@ malformed packets as well, which is what makes the negative tests possible at al
 [RFC coverage table](https://github.com/Vanaheimr/NTSConformanceTests#rfc-coverage) is the
 straight answer to what Norn implements, what is only partly checked, and what is out of scope.
 
-It has found 20 RFC deviations here so far, one of them critical: cookies were neither encrypted
+It has found 22 RFC deviations here so far, one of them critical: cookies were neither encrypted
 nor authenticated, which put both session keys on the wire and let any forged cookie through. All
 are fixed, each with a test that failed first. Several were reachable from nowhere else —
 [AES-128-GCM-SIV against chronyd](https://github.com/Vanaheimr/NTSConformanceTests#the-aes-128-gcm-siv-exporter-context)
@@ -173,9 +173,9 @@ not what a server can carry.
 
 We take security very seriously and continuously review security vulnerabilities within the code, and try to provide fixes in a timely manner.
 
-Please report security vulnerabilities in the Issues section of this repository. By keeping security issues visible, we leverage our community in helping fix them promptly.
-
-If you are concerned sharing a vulnerability with the rest of the community, you can also send your report to: github@graphdefined.com
+Please **do not** report security vulnerabilities through public GitHub issues. Report them privately, through
+[GitHub Private Vulnerability Reporting](https://github.com/Vanaheimr/Norn/security/advisories/new) or by email to
+github@graphdefined.com. [SECURITY.md](SECURITY.md) says what a report should contain.
 
 
 ### Your participation
