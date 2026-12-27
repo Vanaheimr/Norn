@@ -271,7 +271,6 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
             var interleaved   = Arguments.Contains("--interleaved");
             var highPriority  = Arguments.Contains("--high-priority");
             var queries       = 20000;
-            var allocRuns     = 4000;
 
             foreach (var argument in Arguments.Skip(1))
             {
@@ -579,6 +578,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Timings
 
             if (!inProcess)
             {
+
+                var allocRuns = 4000;
 
                 ServerReset(allocRuns, true);
                 Marks.C.Reset(allocRuns, true);
