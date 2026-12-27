@@ -102,6 +102,22 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
 
 
         /// <summary>
+        /// Whether the answer to the given request can be read by nobody but the client. Only
+        /// then GET ~/serverInfos gives out what a key exchange does: session keys, and cookies
+        /// for them. By default this is a request that came in over TLS on the HTTP server of
+        /// this API.
+        /// </summary>
+        /// <remarks>
+        /// For a server behind a reverse proxy that terminates TLS: every request reaches it over
+        /// plain HTTP, and whether the leg of the client was HTTPS is what the proxy says. What a
+        /// header says about it is to be believed of a request from that proxy only, as anyone
+        /// can send the header.
+        /// </remarks>
+        public Func<HTTPRequest, Boolean>                   IsConfidential          { get; set; }
+            = request => request.ServerCertificate is not null;
+
+
+        /// <summary>
         /// An enumeration of all measurement rounds.
         /// </summary>
         public IEnumerable<MeasurementRound>                MeasurementRounds
@@ -142,7 +158,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
         #region (protected internal) GETServerInfosHTTPResponse (Response)
 
         /// <summary>
-        /// An event sent whenever a GETServerInfos response was sent.
+        /// An event sent whenever a GETServerInfos response was sent. Its response is the one
+        /// sent without the keys and the cookies: whoever listens here writes a log.
         /// </summary>
         public HTTPResponseLogEvent OnGETServerInfosHTTPResponse = new ();
 
@@ -163,9 +180,66 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
                    Timestamp,
                    API,
                    Request,
-                   Response,
+                   WithoutKeys(Request, Response),
                    CancellationToken
                );
+
+        #endregion
+
+        #region (private) WithoutKeys(Request, Response)
+
+        /// <summary>
+        /// The given response to GET ~/serverInfos, as it may be written into a log.
+        /// </summary>
+        /// <param name="Request">A HTTP request.</param>
+        /// <param name="Response">The HTTP response to it.</param>
+        private HTTPResponse WithoutKeys(HTTPRequest   Request,
+                                         HTTPResponse  Response)
+        {
+
+            // A refusal has no keys in it.
+            if (Response.HTTPStatusCode != HTTPStatusCode.OK)
+                return Response;
+
+            return new HTTPResponse.Builder(Request, Response.Timestamp, Response.Runtime) {
+                       HTTPStatusCode  = Response.HTTPStatusCode,
+                       Server          = HTTPServiceName,
+                       ContentType     = HTTPContentType.Application.JSON_UTF8,
+                       CacheControl    = "no-store",
+                       Content         = JSONObject.Create(
+                                             new JProperty("description",  "The keys and the cookies sent are not logged.")
+                                         ).ToUTF8Bytes(),
+                       Connection      = ConnectionType.Close
+                   }.AsImmutable;
+
+        }
+
+        #endregion
+
+        #region (private) RefuseServerInfos(Request, Description)
+
+        /// <summary>
+        /// The answer to a GET ~/serverInfos that gets no keys.
+        /// </summary>
+        /// <param name="Request">A HTTP request.</param>
+        /// <param name="Description">Why it gets none.</param>
+        private HTTPResponse RefuseServerInfos(HTTPRequest  Request,
+                                               String       Description)
+
+            => new HTTPResponse.Builder(Request) {
+                   HTTPStatusCode             = HTTPStatusCode.Forbidden,
+                   Server                     = HTTPServiceName,
+                   Date                       = Timestamp.Now,
+                   AccessControlAllowOrigin   = "*",
+                   AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.GET ],
+                   ContentType                = HTTPContentType.Application.JSON_UTF8,
+                   CacheControl               = "no-store",
+                   Content                    = JSONObject.Create(
+                                                    new JProperty("description",  Description)
+                                                ).ToUTF8Bytes(),
+                   Connection                 = ConnectionType.Close,
+                   Vary                       = "Accept"
+               }.AsImmutable;
 
         #endregion
 
@@ -469,6 +543,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
 
             #region GET      ~/serverInfos
 
+            // What a key exchange hands out, without one: whoever reads the answer has the
+            // session keys. So it is given to whom the NTS server would give it as well, over
+            // TLS as RFC 8915 has it, and to no cache.
+
             HTTPAPI.HTTPBaseAPI.AddHandler(
 
                 HTTPMethod.GET,
@@ -477,6 +555,26 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
                 HTTPRequestLogger:   GETServerInfosHTTPRequest,
                 HTTPResponseLogger:  GETServerInfosHTTPResponse,
                 HTTPDelegate:        request => {
+
+                    #region Check the access list of the NTS server
+
+                    // The address the connection came from, not one a header names. Behind a
+                    // reverse proxy this is the proxy, and who may ask is for the proxy to say.
+                    if (!HTTPAPI.NTSServer.AccessList.Allows(request.HTTPSource.IPAddress.ToDotNet()))
+                        return Task.FromResult(
+                                   RefuseServerInfos(request, "This address may not query the time server.")
+                               );
+
+                    #endregion
+
+                    #region Check that nobody else can read the answer
+
+                    if (!IsConfidential(request))
+                        return Task.FromResult(
+                                   RefuseServerInfos(request, "Session keys are given out via HTTPS only.")
+                               );
+
+                    #endregion
 
                     #region numberOfRequestedNTSCookies
 
@@ -493,6 +591,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS.WebAPI
                                    AccessControlAllowOrigin   = "*",
                                    AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.GET ],
                                    ContentType                = HTTPContentType.Application.JSON_UTF8,
+                                   CacheControl               = "no-store",
                                    Content                    = HTTPAPI.NTSServer.GetServerInfos(numberOfRequestedNTSCookies).First().ToJSON().ToUTF8Bytes(),
                                    Connection                 = ConnectionType.Close,
                                    Vary                       = "Accept"
