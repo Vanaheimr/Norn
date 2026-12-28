@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
@@ -93,7 +94,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client = ClientOf(server!.UDPPort);
 
-            var result = await client.QueryNTPv5(ExtensionFields: [ NTPv5ExtensionField.ServerInformation() ]);
+            var started = Stopwatch.GetTimestamp();
+            var result  = await client.QueryNTPv5(ExtensionFields: [ NTPv5ExtensionField.ServerInformation() ]);
+            var took    = Stopwatch.GetElapsedTime(started);
 
             Assert.That(result.Success, Is.True, result.ErrorMessage);
 
@@ -101,8 +104,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                 Assert.That(result.IsUsable,                       Is.True, result.Unusable.ToString());
                 Assert.That(result.IsAuthenticated,                Is.False);
                 Assert.That(result.Measurement!.Interleaved,       Is.False);
-                Assert.That(result.Measurement.Offset.Duration(),  Is.LessThan(TimeSpan.FromMilliseconds(50)));
-                Assert.That(result.Measurement.Delay,              Is.LessThan(TimeSpan.FromSeconds(1)));
+                Assert.That(result.Measurement.Offset.Duration(),  Is.LessThan(OneClock.MaxOffset(result.Measurement.Delay)));
+                Assert.That(result.Measurement.Delay,              Is.LessThan(took + TimeSpan.FromMilliseconds(1)), "no longer than the query");
                 Assert.That(result.Response!.Stratum,              Is.EqualTo(1));
                 Assert.That(result.ServerInformation,              Is.Not.Null);
                 Assert.That(result.ServerInformation!.Value.SupportedVersions & (1 << 4), Is.Not.Zero, "NTPv5 among the versions");
@@ -146,7 +149,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                 Assert.That(second.Measurement.T1,            Is.EqualTo(first.Measurement.T1), "the first exchange, completed");
                 Assert.That(second.Measurement.T2,            Is.EqualTo(first.Measurement.T2));
                 Assert.That(second.Measurement.T3,            Is.GreaterThanOrEqualTo(first.Measurement.T2));
-                Assert.That(second.Measurement.Offset.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(50)));
+                Assert.That(second.Measurement.Offset.Duration(), Is.LessThan(OneClock.MaxOffset(second.Measurement.Delay)));
             });
 
         }

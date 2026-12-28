@@ -195,7 +195,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(first.NTP?.NTSAuthenticationValid,        Is.True);
                 Assert.That(first.NTP?.Stratum,                       Is.EqualTo((Byte) 1));
                 Assert.That(first.NTP?.LeapIndicator,                 Is.EqualTo((Byte) 0));
-                Assert.That(first.NTP?.Offset.Duration(),             Is.LessThan(TimeSpan.FromMilliseconds(50)));
+                Assert.That(first.NTP?.Offset.Duration(),             Is.LessThan(OneClock.MaxOffset(first.NTP!.RoundTripDelay)));
                 Assert.That(first.NTP?.T4_ClientReceive,              Is.GreaterThanOrEqualTo(first.NTP!.T1_ClientSend));
                 Assert.That(first.NTP?.NewCookieReceived,             Is.True);
 

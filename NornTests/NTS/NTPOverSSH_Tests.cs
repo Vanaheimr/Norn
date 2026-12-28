@@ -231,7 +231,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var after  = ntsServer.Metrics;
 
             Assert.That(result.Success, Is.True, result.ErrorMessage);
-            Assert.That(result.Response?.ClockOffset?.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(50)), "one clock on both ends");
+            Assert.That(result.Response?.ClockOffset?.Duration(), Is.LessThan(OneClock.MaxOffset(result.Response!.RoundTripDelay!.Value)), "one clock on both ends");
             Assert.That(after.NTPOverSSHRequestsReceived - before.NTPOverSSHRequestsReceived, Is.EqualTo(1), after.ToString());
 
             // Section 10.6: over SSH, T1 is read right before the request is written and is the
@@ -250,7 +250,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var result = await Client().QueryNTPv5OverSSH(channel);
 
             Assert.That(result.Success,                         Is.True, result.ErrorMessage);
-            Assert.That(result.Measurement?.BestOffset.Duration(), Is.LessThan(TimeSpan.FromMilliseconds(50)), "one clock on both ends");
+            Assert.That(result.Measurement?.BestOffset.Duration(), Is.LessThan(OneClock.MaxOffset(result.Measurement!.BestDelay)), "one clock on both ends");
 
             // Section 10.6: T1 is read right before the write, never after it - a write can return
             // long after the request has arrived, and a T1 read then lies after the server's T2.

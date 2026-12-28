@@ -102,7 +102,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                 Assert.That(probe.SupportedVersions!.Value & (1 << 4), Is.Not.Zero, "NTPv5 among the versions");
                 Assert.That(probe.SupportedFlags!.Value.HasFlag(NTPv5Flags.InterleavedMode), Is.True);
                 Assert.That(probe.Stratum,                            Is.EqualTo(1));
-                Assert.That(probe.Offset!.Value.Duration(),           Is.LessThan(TimeSpan.FromMilliseconds(50)));
+                Assert.That(probe.Offset!.Value.Duration(),           Is.LessThan(OneClock.MaxOffset(probe.Delay!.Value)));
                 Assert.That(probe.NTSNegotiated,                      Is.True,  probe.NTSError);
                 Assert.That(probe.NTSQuery,                           Is.True,  probe.NTSError);
                 Assert.That(probe.SupportsNTPv5,                      Is.True);
