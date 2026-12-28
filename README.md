@@ -12,6 +12,7 @@ This software library allows you to implement and use the *Network Time Secure* 
 
 ```csharp
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 var client = new NTSClient(
@@ -104,6 +105,81 @@ var server = new NTSServer(
     ExternalURLs:         [ URL.Parse("udp://time.example.org:123") ]
 );
 ```
+
+### NTP over TLS
+
+NTPv4 as chapter 7 of BSI TR-03109-5 has it, in a TLS connection instead of UDP datagrams: the
+connection authenticates the server, and the client too where the server wants a certificate of
+it. NTPv5 goes the same way (`QueryNTPv5`), behind its length. It is not NTS: there is no key
+exchange and there are no cookies. The guideline names no port, so the server listens only
+where it is given one, and the client asks on 443 unless told otherwise.
+
+```csharp
+using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.NTPOverTLS;
+
+var server = new NTSServer(
+    TLSCertificate:       certificate,
+    TLSPrivateKey:        privateKey,
+    TLSServerSubjectName: "time.example.org",
+    NTPOverTLSPort:       IPPort.Parse(443)
+);
+
+var client = new NTPOverTLSClient("time.example.org", IPPort.Parse(443));
+var result = await client.QueryTime();
+
+Console.WriteLine(result.Success ? result.ClockOffset : result.ErrorMessage);
+```
+
+`NTPOverTLSClientCertificateValidator` makes the server ask for a client certificate, and says
+which it takes.
+
+### NTS-KE and NTP over SSH
+
+For a private network without a PKI: the server is known by its SSH host key, the client by its
+SSH key. Either the key exchange alone runs over SSH (`GetNTSKERecordsOverSSH`) and NTP with NTS
+goes over UDP as always, or, where UDP does not get through, the NTP messages go through the SSH
+connection themselves (`QueryTimeOverSSH`, `QueryNTPv5OverSSH`). Both are vendor extensions, the
+subsystems `ntske/1@open.charging.cloud` and `ntp@open.charging.cloud`.
+
+```csharp
+using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
+
+var server = new NTSServer(
+    SSHPort:          IPPort.Parse(2222),
+    SSHHostKeys:      [ hostKey ],
+    SSHAuthenticator: SshUserAuthenticator.ForAuthorizedKeys(clientKey.PublicKeyBlob),
+    NTPOverSSH:       true
+);
+
+await using var ssh = await SSHClient.Connect(
+    "time.example.org",
+    IPPort.Parse(2222),
+    new SSHClientOptions {
+        Username      = User_Id.Parse("ntp"),
+        Credentials   = [ clientKey ],
+        VerifyHostKey = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob)
+    }
+);
+
+var client = new NTSClient(DomainName.Parse("time.example.org"));
+
+// The key exchange over SSH, NTP with NTS over UDP ...
+var ntske = await client.GetNTSKERecordsOverSSH(ssh);
+var ntp   = await client.QueryTime(NTSKEResponse: ntske.Response);
+
+// ... or NTP over SSH as well.
+await using var channel = await NTPOverSSHChannel.OpenAsync(ssh);
+var overSSH = await client.QueryTimeOverSSH(channel);
+```
+
+`SSHPort` is for the key exchange; NTP over SSH is on it only with `NTPOverSSH: true`.
 
 ## Command line
 
