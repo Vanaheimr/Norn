@@ -7,6 +7,8 @@
 *.krn.ctl
 *.psess
 */TestResult.xml
+TestResults/
+*.trx
 */obj
 */bin
 NET6/*/obj
