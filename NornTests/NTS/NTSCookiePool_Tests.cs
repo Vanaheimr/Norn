@@ -60,7 +60,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             => new (Enumerable.Range(1, NumberOfCookies).
                         Select(number => new NewCookieForNTPv4(
                                              false,
-                                             [ NumberOfCookies, (Byte) number ]
+                                             [ NumberOfCookies, (Byte) number, .. new Byte[98] ]
                                          ) as NTSKE_Record).
                         ToArray(),
                     C2SKey: [ NumberOfCookies ],
@@ -166,6 +166,42 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             client.SeedCookies(Exchange(5));
 
             Assert.That(client.CookiePoolDiagnostics.DroppedCookieCount, Is.EqualTo(3));
+
+        }
+
+        #endregion
+
+        #region A_Cookie_No_Request_Can_Carry_Is_Dropped(Length, NextProtocol, IsKept)
+
+        /// <summary>
+        /// An extension field of NTPv4 has at least 12 octets of value, and none has more than
+        /// its 16-bit length says. A cookie outside of that was taken into the pool, failed the
+        /// query it was taken for and went back - for ever, as the pool never became empty.
+        /// </summary>
+        [TestCase(11,     (UInt16) 0,       false)]
+        [TestCase(12,     (UInt16) 0,       true)]
+        [TestCase(65528,  (UInt16) 0,       true)]
+        [TestCase(65529,  (UInt16) 0,       false)]
+        [TestCase(1,      (UInt16) 0x8001,  true)]
+        [TestCase(65529,  (UInt16) 0x8001,  false)]
+        public void A_Cookie_No_Request_Can_Carry_Is_Dropped(Int32 Length, UInt16 NextProtocol, Boolean IsKept)
+        {
+
+            var client = Client();
+
+            client.SeedCookies(
+                new NTSKE_Response(
+                    [
+                        new NTSKE_Record     (true, NTSKE_RecordTypes.NTSNextProtocolNegotiation, [ (Byte) (NextProtocol >> 8), (Byte) NextProtocol ]),
+                        new NewCookieForNTPv4(false, new Byte[Length])
+                    ],
+                    C2SKey: new Byte[32],
+                    S2CKey: new Byte[32]
+                )
+            );
+
+            Assert.That(client.AvailableCookieCount,                      Is.EqualTo(IsKept ? 1 : 0));
+            Assert.That(client.CookiePoolDiagnostics.DroppedCookieCount,  Is.EqualTo(IsKept ? 0 : 1));
 
         }
 

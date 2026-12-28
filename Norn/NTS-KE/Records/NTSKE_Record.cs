@@ -255,6 +255,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             }
 
+            // One to three octets are the beginning of a record, and its header takes four.
+            if (offset < Buffer.Length)
+            {
+                ErrorResponse = $"NTS-KE message ends {Buffer.Length - offset} octet(s) into the header of a record!";
+                return false;
+            }
+
             NTSKERecords = records;
             return true;
 

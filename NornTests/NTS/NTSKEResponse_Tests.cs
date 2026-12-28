@@ -59,6 +59,34 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region PublicKeys_LeaveOutWhatCannotBeRead()
+
+        /// <summary>
+        /// Whoever asked for the public keys of a response got an exception for a record that is
+        /// none - in the middle of a query, which promises a result.
+        /// </summary>
+        [Test]
+        public void PublicKeys_LeaveOutWhatCannotBeRead()
+        {
+
+            var publicKey  = new PublicKey(7, [ 0x04, 0x01, 0x02, 0x03 ]);
+
+            var response   = new NTSKE_Response(
+                                 [
+                                     new NTSKE_Record(false, NTSKE_RecordTypes.NTSPublicKey, []),
+                                     new NTSKE_Record(false, NTSKE_RecordTypes.NTSPublicKey, publicKey.ToByteArray()),
+                                     new NTSKE_Record(false, NTSKE_RecordTypes.NTSPublicKey, [ 0x00, 0x08, 0xFF, 0xFF, 0x04 ])
+                                 ],
+                                 [],
+                                 []
+                             );
+
+            Assert.That(response.PublicKeys, Is.EqualTo(new[] { publicKey }));
+
+        }
+
+        #endregion
+
         #region Empty_NTPv4Server_Negotiation_Is_Treated_As_Unset()
 
         [Test]

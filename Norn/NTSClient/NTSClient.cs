@@ -1222,7 +1222,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 if (!IsSeeded)
                     cookiesReceived++;
 
-                if (cookie.Length == 0 ||
+                if (!FitsIntoARequest(cookie) ||
                     cookieQueue.Count >= CookiePoolPolicy.MaxCookiePoolSize ||
                     !knownCookies.Add(cookieId))
                 {
@@ -1238,6 +1238,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             }
 
         }
+
+        #endregion
+
+        #region (private) FitsIntoARequest(Cookie)
+
+        /// <summary>
+        /// Whether a request can carry the cookie at all.
+        /// </summary>
+        /// <remarks>
+        /// A cookie is opaque to the client (RFC 8915, section 6), but it travels in an extension
+        /// field, and one of NTPv4 has at least 12 octets of value (RFC 7822, section 7.5). A
+        /// cookie that no request can be built with was never spent, so it went back to the pool
+        /// and failed the next query as well: a pool of nothing else failed for good, as it was
+        /// never empty and so never negotiated again. NTPv5 has no such minimum.
+        /// </remarks>
+        private Boolean FitsIntoARequest(Byte[] Cookie)
+
+            => Cookie.Length >= (activeCookiePoolResponse is null || AgreesToNTPv4(activeCookiePoolResponse) ? 12 : 1) &&
+               Cookie.Length <= UInt16.MaxValue - 7;
 
         #endregion
 

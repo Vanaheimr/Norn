@@ -26,20 +26,55 @@ using org.GraphDefined.Vanaheimr.Illias;
 namespace org.GraphDefined.Vanaheimr.Norn.NTP
 {
 
-    public class DebugExtension(String   Text,
-                                Boolean  Authenticated   = false,
-                                Boolean  Encrypted       = false)
-
-        : NTPExtension(ExtensionTypes.Debug,
-                       Text.ToUTF8Bytes().Pad(16),
-                       Authenticated,
-                       Encrypted)
-
+    public class DebugExtension : NTPExtension
     {
 
         #region Properties
 
-        public String  Text    { get; private set; } = Text;
+        public String  Text    { get; }
+
+        #endregion
+
+        #region Constructor(s)
+
+        /// <summary>
+        /// Create a new debug extension.
+        /// </summary>
+        /// <param name="Text">The text, padded with zeros to at least 16 octets.</param>
+        /// <param name="Authenticated">Whether the extension is authenticated.</param>
+        /// <param name="Encrypted">Whether the extension is encrypted.</param>
+        public DebugExtension(String   Text,
+                              Boolean  Authenticated   = false,
+                              Boolean  Encrypted       = false)
+
+            : this(Text,
+                   Text.ToUTF8Bytes().Pad(16),
+                   Authenticated,
+                   Encrypted)
+
+        { }
+
+
+        /// <summary>
+        /// A received debug extension: its value is what was received, not the text encoded
+        /// again. Octets that are not UTF-8 are read as U+FFFD, and each of those takes three
+        /// octets to write, so what fitted into the field when it came need not fit any more.
+        /// </summary>
+        private DebugExtension(String   Text,
+                               Byte[]   Value,
+                               Boolean  Authenticated,
+                               Boolean  Encrypted)
+
+            : base(ExtensionTypes.Debug,
+                   Value,
+                   Authenticated,
+                   Encrypted)
+
+        {
+
+            this.Text = Text;
+
+        }
 
         #endregion
 
@@ -52,9 +87,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTP
         {
 
             ErrorResponse  = null;
+            DebugExtension = null;
+
+            // The limits of the field, which its constructor throws for.
+            if (Data.Length < (Encrypted ? 0 : 12) ||
+                Data.Length > UInt16.MaxValue - 7)
+            {
+                ErrorResponse = $"A debug extension field does not carry {Data.Length} octets!";
+                return false;
+            }
 
             DebugExtension = new DebugExtension(
                                  Data.TakeWhile(c => c != 0x00).ToUTF8String(),
+                                 Data,
                                  Authenticated,
                                  Encrypted
                              );

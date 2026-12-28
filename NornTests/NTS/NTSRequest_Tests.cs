@@ -217,6 +217,38 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region DebugExtension_KeepsWhatItReceived(Length)
+
+        /// <summary>
+        /// Octets that are not UTF-8 grow to three each when they are written as text again. A
+        /// field with enough of them did not fit into a field any more, and the parser threw.
+        /// </summary>
+        [TestCase(24)]
+        [TestCase(40000)]
+        public void DebugExtension_KeepsWhatItReceived(Int32 Length)
+        {
+
+            var octets = Enumerable.Repeat((Byte) 0x80, Length).ToArray();
+            var packet = new Byte[48 + 4 + Length];
+
+            packet[0]  = 0x23;
+            packet[48] = 0xFF;
+            packet[49] = 0xFF;
+            packet[50] = (Byte) ((Length + 4) >> 8);
+            packet[51] = (Byte)  (Length + 4);
+            octets.CopyTo(packet, 52);
+
+            Assert.That(NTPRequest.TryParse(packet, out var request, out var errorResponse), Is.True, errorResponse);
+
+            var debug = request!.Extensions.Single() as DebugExtension;
+
+            Assert.That(debug?.Value,  Is.EqualTo(octets));
+            Assert.That(debug?.Text,   Is.EqualTo(new String('\uFFFD', Length)));
+
+        }
+
+        #endregion
+
     }
 
 }

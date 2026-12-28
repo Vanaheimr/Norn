@@ -205,11 +205,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// <summary>
         /// The NTS Public Keys.
         /// </summary>
+        /// <remarks>
+        /// Without those that cannot be read. Their record type is one for private use, so what
+        /// is in it need not be a key of ours, and only a signed response needs one: it is then
+        /// refused for want of its key, while everything else goes on.
+        /// </remarks>
         public IEnumerable<PublicKey>     PublicKeys
 
             => NTSKERecords.
                    Where (ntsKERecord => ntsKERecord.Type == NTSKE_RecordTypes.NTSPublicKey).
-                   Select(ntsKERecord => PublicKey.Parse(ntsKERecord.Body));
+                   Select(ntsKERecord => PublicKey.TryParse(ntsKERecord.Body, out var publicKey, out _) ? publicKey : null).
+                   OfType<PublicKey>();
 
         #endregion
 
