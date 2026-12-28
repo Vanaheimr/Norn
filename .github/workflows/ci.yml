@@ -43,12 +43,12 @@ jobs:
 
       # This repository cannot be built on its own. Norn.csproj and NornTests.csproj
       # reference ..\..\Hermod\Hermod\Hermod.csproj — a SIBLING directory — and Hermod in
-      # turn references ..\..\Styx\Styx\Styx.csproj. There are no submodules, so all three
-      # repositories are checked out side by side to reproduce the layout those relative
-      # paths assume. Same pattern as Hermod's own workflow, one repository deeper.
+      # turn references ..\..\Styx\Styx\Styx.csproj. There are no submodules, so all of
+      # these repositories are checked out side by side to reproduce the layout those
+      # relative paths assume. Same pattern as Hermod's own workflow, one repository deeper.
       #
-      # Note what this does not do: pin Hermod or Styx. Both are built from master, so a
-      # breaking change in either turns this red without anything in Norn having moved.
+      # Note what this does not do: pin any of them. All are built from master, so a
+      # breaking change in one turns this red without anything in Norn having moved.
       # That is the honest signal for a library that has to keep up with its dependencies
       # — and it is not hypothetical: Hermod's URL refactoring broke Norn exactly this way,
       # and it was found by hand rather than by CI.
@@ -72,6 +72,13 @@ jobs:
         with:
           repository: Vanaheimr/MetrologicalCBOR.NET
           path: MetrologicalCBOR.NET
+
+      # Hermod's other sibling: its TOTP core lives there, and Hermod.csproj
+      # references ..\..\TOTP.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
 
       # Hermod carries FontAwesome icon files whose paths exceed MAX_PATH once nested
       # under the runner's workspace. Without this its checkout can fail with "Filename
