@@ -18,7 +18,6 @@
 #region Usings
 
 using System.Reflection;
-using System.Collections.Concurrent;
 using System.Security.Authentication;
 
 using Newtonsoft.Json.Linq;
@@ -34,7 +33,6 @@ using org.GraphDefined.Vanaheimr.Hermod.Logging;
 using org.GraphDefined.Vanaheimr.Hermod.Sockets;
 
 using org.GraphDefined.Vanaheimr.Norn.NTS;
-using org.GraphDefined.Vanaheimr.Norn.Monitoring;
 
 #endregion
 
@@ -67,9 +65,6 @@ namespace org.GraphDefined.Vanaheimr.Norn.HTTPAPI
 
 
         public static readonly      HTTPEventSource_Id  DebugLogId                = HTTPEventSource_Id.Parse($"Norn{Version.String}_debugLog");
-
-
-        private readonly ConcurrentDictionary<DateTimeOffset, MeasurementRound>  measurementRounds = [];
 
         #endregion
 

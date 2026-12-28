@@ -18,7 +18,6 @@
 #region Usings
 
 using System.Reflection;
-using System.Collections.Concurrent;
 using System.Security.Authentication;
 
 using Newtonsoft.Json.Linq;
@@ -79,7 +78,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Drone.WebAPI
         public  const               String              DefaultLogfileName   = "NornDrone_WebAPI.log";
 
 
-        private readonly ConcurrentDictionary<DateTimeOffset, MeasurementRound>  measurementRounds = [];
+        private readonly MeasurementRoundHistory  measurementRounds = new();
 
         #endregion
 
@@ -112,6 +111,22 @@ namespace org.GraphDefined.Vanaheimr.Norn.Drone.WebAPI
         /// The Norn WebAPI logger.
         /// </summary>
         public WebAPILogger?             Logger                  { get; set; }
+
+
+        /// <summary>
+        /// The latest measurement rounds, the oldest first: no more than <see cref="MaxMeasurementRounds"/>.
+        /// </summary>
+        public IEnumerable<MeasurementRound> MeasurementRounds
+            => measurementRounds.Rounds;
+
+        /// <summary>
+        /// How many measurement rounds are kept, at least one. The oldest is dropped for a new one.
+        /// </summary>
+        public Int32                         MaxMeasurementRounds
+        {
+            get => measurementRounds.MaxNumberOfRounds;
+            set => measurementRounds.MaxNumberOfRounds = value;
+        }
 
         #endregion
 
@@ -310,10 +325,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Drone.WebAPI
         public Task AddMeasurementRound(MeasurementRound MeasurementRound)
         {
 
-            measurementRounds.TryAdd(
-                MeasurementRound.Timestamp,
-                MeasurementRound
-            );
+            measurementRounds.Add(MeasurementRound);
 
             return Task.CompletedTask;
 
