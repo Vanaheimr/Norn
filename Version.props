@@ -1,0 +1,9 @@
+<Project>
+
+  <!-- The version of Norn and of the norn tool: what the tool says when it is asked for
+       it, and what a release is named after. The commit is stamped into the assembly beside it, see Directory.Build.props. -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+</Project>
