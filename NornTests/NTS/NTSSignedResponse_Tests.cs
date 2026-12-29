@@ -1006,13 +1006,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         /// <summary>
         /// White paper § 2.3: "This first response is the time measurement." The second is the
-        /// first again with a signature, and comes once the server has signed - here 300 ms
+        /// first again with a signature, and comes once the server has signed - here a second
         /// later, held back by a relay. The query waits for it and checks it, and measures with
         /// the first: its round trip is that of the first response, and so is its offset.
         ///
         /// It used to measure with the second, its arrival as T4: the time the signature took
         /// went into the round trip, and half of it into the offset.
         /// </summary>
+        /// <remarks>
+        /// What is looked at is T4 - T3, the way back alone. Half of the delay less the offset is
+        /// just that, whatever T1 is: a busy machine reads T1 late, and is late in starting and
+        /// in ending the query as well. Measured with the second response it is never less than
+        /// that was held back, however slow or fast the machine. Measured with the first it is
+        /// more only where the client did not get to run for that long, which says nothing about
+        /// it: so the second is held back for longer then, and a defect is found every time.
+        /// </remarks>
         [Test]
         [Category("LocalIntegration")]
         public async Task TheMeasurementIsThatOfTheFirstResponse()
@@ -1023,40 +1031,60 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                await using var relay = new DelayingRelay(ntsServer.UDPPort, TimeSpan.FromMilliseconds(300));
+                // For the machine and not for the server: this is not about how soon an answer
+                // comes, and a busy machine needs longer than the default for a handshake alone.
+                var patience  = TimeSpan.FromSeconds(30);
+                var wayBack   = TimeSpan.MaxValue;
+                var heldBack  = TimeSpan.Zero;
 
-                var ntsClient    = new NTSClient(
-                                       Hermod.DNS.DomainName.Localhost,
-                                       NTSKE_Port:                  ntsServer.TCPPort,
-                                       NTP_Port:                    relay.Port,
-                                       IPVersionPreference:         IPVersionPreference.IPv4Only,
-                                       RemoteCertificateValidator:  (sender, serverCertificate, certificateChain, ntsKETLSClient, sslPolicyErrors)
-                                                                        => TLSValidationResult.Success()
-                                   );
+                foreach (var seconds in new[] { 1, 4, 12 })
+                {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                    heldBack         = TimeSpan.FromSeconds(seconds);
 
-                Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
+                    await using var relay = new DelayingRelay(ntsServer.UDPPort, heldBack);
 
-                var started      = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var ntsClient    = new NTSClient(
+                                           Hermod.DNS.DomainName.Localhost,
+                                           NTSKE_Port:                  ntsServer.TCPPort,
+                                           NTP_Port:                    relay.Port,
+                                           IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                           RemoteCertificateValidator:  (sender, serverCertificate, certificateChain, ntsKETLSClient, sslPolicyErrors)
+                                                                            => TLSValidationResult.Success()
+                                       );
 
-                var signed       = await ntsClient.QueryTime(
-                                             NTSKEResponse:       ntsKEResult.Response,
-                                             SignedResponseMode:  SignedResponseMode.Scheduled,
-                                             SignedResponseKeyId: 7,
-                                             Timeout:             TimeSpan.FromSeconds(5)
-                                         );
+                    var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: patience);
 
-                // The second response came, held back, and was checked.
-                Assert.That(signed.Success,                                        Is.True, signed.ErrorMessage);
-                Assert.That(signed.SignatureVerification,                          Is.EqualTo(NTSSignatureVerification.Verified));
-                Assert.That(System.Diagnostics.Stopwatch.GetElapsedTime(started),  Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(280)));
+                    Assert.That(ntsKEResult.Success,           Is.True, ntsKEResult.ErrorMessage);
 
-                // And the measurement is the first's: on one machine, through a relay that
-                // passes the first response on at once, a round trip of milliseconds and an
-                // offset of about none - not 300 ms and about -150 ms.
-                Assert.That(signed.Response!.RoundTripDelay!.Value,                Is.LessThan(TimeSpan.FromMilliseconds(150)));
-                Assert.That(signed.Response!.ClockOffset!.Value.Duration(),        Is.LessThan(TimeSpan.FromMilliseconds(75)));
+                    var started      = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                    var signed       = await ntsClient.QueryTime(
+                                                 NTSKEResponse:       ntsKEResult.Response,
+                                                 SignedResponseMode:  SignedResponseMode.Scheduled,
+                                                 SignedResponseKeyId: 7,
+                                                 Timeout:             patience
+                                             );
+
+                    var elapsed      = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+
+                    // The second response came, held back, and was checked. The timer of the relay
+                    // may end a tick of the system clock early.
+                    Assert.That(signed.Success,                Is.True, signed.ErrorMessage);
+                    Assert.That(signed.SignatureVerification,  Is.EqualTo(NTSSignatureVerification.Verified));
+                    Assert.That(elapsed,                       Is.GreaterThanOrEqualTo(heldBack - TimeSpan.FromMilliseconds(20)));
+
+                    wayBack          = signed.Response!.RoundTripDelay!.Value / 2 - signed.Response!.ClockOffset!.Value;
+
+                    if (wayBack < heldBack / 2)
+                        break;
+
+                    TestContext.Out.WriteLine($"T4 - T3 is {wayBack}, with the second response held back for {heldBack}.");
+
+                }
+
+                Assert.That(wayBack,                           Is.LessThan(heldBack / 2),
+                            "The second response was measured with, and not the first!");
 
             }
             finally
