@@ -163,7 +163,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
         #region Data
 
-        private NTSServer? server;
+        private static readonly TimeSpan    patience = TimeSpan.FromSeconds(60);
+
+        private                 NTSServer? server;
 
         #endregion
 
@@ -173,10 +175,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task StartServer()
         {
 
-            server = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
-                                                               NTSPort:             FreePorts.UDP(),
-                                                               MasterKeysFilePath:  null,
-                                                               NTPv5:               NTPv5Support.Draft));
+            // How long a busy machine takes for a key exchange is not what is tested here: both
+            // sides wait for longer than they do by default. Where there is an answer, nobody does.
+            server = await FreePorts.Start(() => new NTSServer(NTSKEPort:              FreePorts.TCP(),
+                                                               NTSPort:                FreePorts.UDP(),
+                                                               MasterKeysFilePath:     null,
+                                                               NTPv5:                  NTPv5Support.Draft,
+                                                               NTSKEHandshakeTimeout:  patience,
+                                                               NTSKERequestTimeout:    patience));
 
         }
 
@@ -205,6 +211,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                                              NTSKE_Port:                  server!.TCPPort,
                                              NTP_Port:                    server.UDPPort,
                                              IPVersionPreference:         IPVersionPreference.IPv4Only,
+                                             Timeout:                     patience,
                                              RemoteCertificateValidator:  (sender, serverCertificate, certificateChain, ntsKETLSClient, sslPolicyErrors) => TLSValidationResult.Success()) {
                                    NTPv5 = NTPv5Support.Draft
                                };
