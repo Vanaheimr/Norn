@@ -1248,11 +1248,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
                 var delay   = ntpResponse.RoundTripDelay ?? ((t4 - t1) - (t3 - t2));
 
                 // A server cannot have held the request for longer than the whole exchange
-                // took. A negative delay is two clocks disagreeing over a very short path, or
-                // a server misreporting its timestamps, and RFC 5905 § 8 does not let it
-                // through either: "delta = max(delta, rho)". Left negative, it would stay the
-                // shortest delay of this server for the next rounds and bend the correction
-                // made from it.
+                // took, and where it says so by more than a clock is imprecise, the response was
+                // refused (NTSResponseValidator). What is left is two clocks disagreeing over a
+                // very short path, and RFC 5905 § 8 has that be no delay: "delta = max(delta,
+                // rho)". Left negative, it would stay the shortest delay of this server for the
+                // next rounds and bend the correction made from it.
                 if (delay < TimeSpan.Zero)
                     delay = TimeSpan.Zero;
 

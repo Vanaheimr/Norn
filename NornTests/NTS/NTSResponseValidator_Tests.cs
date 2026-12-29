@@ -305,6 +305,103 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         #endregion
 
 
+        #region Validate_RejectsWhatCannotBe()
+
+        /// <summary>
+        /// Two seconds of an exchange that took one; a clock last set after the answer was sent; a
+        /// time outside the certificate. And none of it where the client cannot know.
+        /// </summary>
+        [Test]
+        public void Validate_RejectsWhatCannotBe()
+        {
+
+            var uniqueId  = Enumerable.Range(1, 32).Select(value => (Byte) value).ToArray();
+            var request   = CreateRequest(uniqueId);
+            var response  = CreateResponse(request, []);
+            var tomorrow  = CreateResponse(request, [], ReferenceTimestamp: NTPPacket.GetCurrentNTPTimestamp(new DateTime(2026, 01, 02, 00, 00, 00, DateTimeKind.Utc)));
+
+            // The response of these tests is held for a second.
+            var unknown   = NTSResponseValidator.Validate(response, request, RequireNTS: false);
+            var plausible = NTSResponseValidator.Validate(response, request, RequireNTS: false, Elapsed: TimeSpan.FromSeconds(1.01));
+            var held      = NTSResponseValidator.Validate(response, request, RequireNTS: false, Elapsed: TimeSpan.FromSeconds(0.01));
+            var set       = NTSResponseValidator.Validate(tomorrow, request, RequireNTS: false);
+            var expired   = NTSResponseValidator.Validate(response, request, RequireNTS: false, ContradictsCertificate: true);
+
+            Assert.Multiple(() => {
+
+                Assert.That(unknown.  IsValid,        Is.True, unknown.  ErrorMessage);
+                Assert.That(plausible.IsValid,        Is.True, plausible.ErrorMessage);
+
+                Assert.That(held.     IsValid,        Is.False);
+                Assert.That(held.     ErrorCategory,  Is.EqualTo(NTSQueryErrorCategory.Protocol));
+                Assert.That(held.     ErrorMessage,   Does.Contain("round-trip delay below zero"));
+
+                Assert.That(set.      IsValid,        Is.False);
+                Assert.That(set.      ErrorMessage,   Does.Contain("reference timestamp is later"));
+
+                Assert.That(expired.  IsValid,        Is.False);
+                Assert.That(expired.  ErrorMessage,   Does.Contain("validity period of the server's certificate"));
+
+            });
+
+        }
+
+        #endregion
+
+        #region Validate_JudgesAnInterleavedResponse_ByTheExchangeItCompletes()
+
+        /// <summary>
+        /// The transmit timestamp of an interleaved response is that of the response before it, and
+        /// is held against how long that exchange took: this one says nothing about it.
+        /// </summary>
+        [Test]
+        public void Validate_JudgesAnInterleavedResponse_ByTheExchangeItCompletes()
+        {
+
+            static UInt64 At(Double seconds)
+                => NTPPacket.GetCurrentNTPTimestamp(new DateTime(2026, 01, 01, 00, 00, 00, DateTimeKind.Utc).AddSeconds(seconds));
+
+            var association  = new InterleavedAssociation();
+            var request      = new NTPRequest(TransmitTimestamp: 1, ReceiveTimestamp: 2);
+
+            NTPResponse Response(Double received, Double transmitted)
+                => new (LI: 0, Mode: 4, Stratum: 2,
+                        ReferenceTimestamp:  At(0),
+                        OriginateTimestamp:  2,
+                        ReceiveTimestamp:    At(received),
+                        TransmitTimestamp:   At(transmitted),
+                        Extensions:          [],
+                        Request:             request);
+
+            // The previous exchange: received at 10 s, over after 20 ms.
+            association.RecordValidResponse(Response(10, 10.001), At(9.99), At(10.01), TimeSpan.FromMilliseconds(20));
+
+            NTSResponseValidationResult Judge(Double transmitted)
+            {
+
+                var response = Response(74, transmitted);
+
+                return NTSResponseValidator.Validate(response, request,
+                                                     RequireNTS:   false,
+                                                     Interleaved:  true,
+                                                     Elapsed:      TimeSpan.FromMilliseconds(20),
+                                                     Completed:    association.MeasurementFor(response));
+
+            }
+
+            Assert.Multiple(() => {
+                Assert.That(Judge(10.002).IsValid,         Is.True, Judge(10.002).ErrorMessage);
+                Assert.That(Judge(70).    IsValid,         Is.False, "sent a minute after the client had it");
+                Assert.That(Judge(70).    ErrorMessage,    Does.Contain("round-trip delay below zero"));
+                Assert.That(Judge(5).     IsValid,         Is.False, "sent before it was asked for");
+                Assert.That(Judge(5).     ErrorMessage,    Does.Contain("before it received the request"));
+            });
+
+        }
+
+        #endregion
+
+
         private static NTPRequest CreateRequest(Byte[] UniqueId)
         {
 
@@ -321,7 +418,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                   Byte?                     LeapIndicator      = null,
                                                   Byte?                     Stratum            = null,
                                                   UInt32?                   RootDelay          = null,
-                                                  UInt32?                   RootDispersion     = null)
+                                                  UInt32?                   RootDispersion     = null,
+                                                  UInt64?                   ReferenceTimestamp = null)
         {
 
             var transmitTimestamp = NTPPacket.GetCurrentNTPTimestamp(new DateTime(2026, 01, 01, 00, 00, 02, DateTimeKind.Utc));
@@ -332,7 +430,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                        Stratum:              Stratum ?? 2,
                        RootDelay:            RootDelay      ?? 0,
                        RootDispersion:       RootDispersion ?? 0,
-                       ReferenceTimestamp:   transmitTimestamp,
+                       ReferenceTimestamp:   ReferenceTimestamp ?? transmitTimestamp,
                        OriginateTimestamp:   OriginateTimestamp ?? Request.TransmitTimestamp!.Value,
                        ReceiveTimestamp:     NTPPacket.GetCurrentNTPTimestamp(new DateTime(2026, 01, 01, 00, 00, 01, DateTimeKind.Utc)),
                        TransmitTimestamp:    transmitTimestamp,

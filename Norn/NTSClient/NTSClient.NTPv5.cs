@@ -483,11 +483,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                     if (validation.Cookies.Count > 0)
                         AddReceivedCookies(validation.Cookies);
 
+                    var elapsed      = Stopwatch.GetElapsedTime(sendStopwatchTimestamp, receiveStopwatchTimestamp);
+
                     var measurement  = interleaved is not null
-                                           ? interleaved.RecordValidResponse(request, response, t1, t4, CorrectionParameters)
-                                           : NTPv5Client.Measure(t1, response, t4, request, CorrectionParameters);
+                                           ? interleaved.RecordValidResponse(request, response, t1, t4, CorrectionParameters, elapsed)
+                                           : NTPv5Client.Measure(t1, response, t4, request, CorrectionParameters) is NTPv5Measurement measured
+                                                 ? measured with { Elapsed = elapsed }
+                                                 : null;
 
                     var unusable     = NTPv5Client.CheckUsable(response, request, Limits);
+
+                    // What § 9.5 leaves out, as it takes more than the response to see it.
+                    if (unusable == NTPv5Unusable.None && measurement?.IsImpossible == true)
+                        unusable = NTPv5Unusable.HoldTime;
+
+                    if (unusable == NTPv5Unusable.None &&
+                        NTPv5Client.ReceiveTime(response) is DateTime serverTime &&
+                        NTSKEResponse?.ContradictsCertificate(serverTime, beforeSend, sendStopwatchTimestamp) == true)
+                        unusable = NTPv5Unusable.Certificate;
 
                     var referenceIds = request.ReferenceIdsRequested
                                            ? NTPv5Client.ReferenceIdsOf(response)
@@ -521,7 +534,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                             mayQuery,
                                                             validation.Cookies.Count,
                                                             AvailableCookieCount,
-                                                            Stopwatch.GetElapsedTime(sendStopwatchTimestamp, receiveStopwatchTimestamp));
+                                                            elapsed);
 
                     if (!signed)
                         return result;

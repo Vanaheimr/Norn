@@ -34,7 +34,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         public static readonly TimeSpan  DefaultMaxRootDispersion  = TimeSpan.FromSeconds(10);
 
-        #region Validate(Response, Request = null, ExpectedUniqueId = null, NTSKey = null, RequireNTS = true)
+        #region Validate(Response, Request = null, ExpectedUniqueId = null, NTSKey = null, RequireNTS = true, ...)
+
+        /// <summary>
+        /// Check a response that was parsed.
+        /// </summary>
+        /// <param name="Response">The response.</param>
+        /// <param name="Request">The request it answers.</param>
+        /// <param name="ExpectedUniqueId">The Unique Identifier of the request, by default the one in it.</param>
+        /// <param name="NTSKey">The S2C key.</param>
+        /// <param name="RequireNTS">Whether the response has to be authenticated.</param>
+        /// <param name="IsReplay">Whether it was accepted before.</param>
+        /// <param name="MaxRootDelay">The largest root delay to accept.</param>
+        /// <param name="MaxRootDispersion">The largest root dispersion to accept.</param>
+        /// <param name="Interleaved">Whether it is in the interleaved mode of RFC 9769.</param>
+        /// <param name="Elapsed">How long the exchange took by the stopwatch, from before the request was sent. Without it nobody can tell whether the server claims to have held the request for longer.</param>
+        /// <param name="Completed">The measurement of the previous exchange, which an interleaved response completes.</param>
+        /// <param name="ContradictsCertificate">Whether the time in it is one at which the certificate of the key exchange was not valid.</param>
 
         public static NTSResponseValidationResult Validate(NTPResponse  Response,
                                                            NTPRequest?  Request           = null,
@@ -44,7 +60,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                            Boolean      IsReplay          = false,
                                                            TimeSpan?    MaxRootDelay      = null,
                                                            TimeSpan?    MaxRootDispersion = null,
-                                                           Boolean      Interleaved       = false)
+                                                           Boolean      Interleaved       = false,
+                                                           TimeSpan?    Elapsed           = null,
+                                                           InterleavedMeasurement?  Completed = null,
+                                                           Boolean      ContradictsCertificate = false)
         {
 
             var errors        = new List<(NTSQueryErrorCategory Category, String Message)>();
@@ -113,6 +132,36 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 Response.TransmitTimestamp.HasValue &&
                 Response.ReceiveTimestamp > Response.TransmitTimestamp.Value)
                 Add(NTSQueryErrorCategory.Protocol, "NTP response receive timestamp is later than its transmit timestamp.");
+
+            // The same of an interleaved response is about the previous exchange, whose transmit
+            // timestamp has only now arrived.
+            var held     = Interleaved
+                               ? Completed?.Held
+                               : Plausibility.Between(Response.ReceiveTimestamp, Response.TransmitTimestamp ?? 0);
+            var elapsed  = Interleaved
+                               ? Completed?.Elapsed
+                               : Elapsed;
+
+            if (held is TimeSpan claimed &&
+               (claimed > TimeSpan.Zero || Interleaved) &&
+                Response.ReceiveTimestamp  != 0         &&
+                Response.TransmitTimestamp is not (null or 0) &&
+                Plausibility.IsImpossibleHold(claimed, elapsed))
+                Add(NTSQueryErrorCategory.Protocol,
+                    claimed > TimeSpan.Zero
+                        ? $"NTP response claims that the server held the request for {claimed.TotalSeconds:0.######}s of an exchange that took {elapsed?.TotalSeconds:0.######}s, which is a round-trip delay below zero."
+                        : $"NTP response claims that the server sent its previous response {-claimed.TotalSeconds:0.######}s before it received the request for it.");
+
+            if (Response.Stratum > 0             &&
+                Response.ReferenceTimestamp != 0 &&
+                Plausibility.IsSetInTheFuture(Response.ReferenceTimestamp,
+                                              Interleaved
+                                                  ? Response.ReceiveTimestamp
+                                                  : Response.TransmitTimestamp ?? 0))
+                Add(NTSQueryErrorCategory.Protocol, "NTP response reference timestamp is later than its transmit timestamp.");
+
+            if (ContradictsCertificate)
+                Add(NTSQueryErrorCategory.Protocol, "NTP response gives a time outside the validity period of the server's certificate.");
 
             var rootDelaySeconds      = Response.RootDelay      / 65536.0;
             var rootDispersionSeconds = Response.RootDispersion / 65536.0;

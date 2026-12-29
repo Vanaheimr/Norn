@@ -215,13 +215,45 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         /// <summary>
         /// A server whose clock runs away between receiving a request and answering it
         /// reports having held the request for longer than the whole exchange took.
-        /// RFC 5905 § 8 does not let a negative delay through, and neither does the engine.
+        /// RFC 5905 § 8 does not let a negative delay through, and neither does the engine:
+        /// set to zero it would be the shortest delay of all, with half of what the clock ran
+        /// away by in the offset.
         /// </summary>
         [Test]
         public async Task ADelayThatCannotBeIsNotKept()
         {
 
-            var (ntsServer, endpoint) = await StartServer(TimeProvider: new RunawayClock());
+            var (ntsServer, endpoint) = await StartServer(TimeProvider: new RunawayClock(TimeSpan.FromSeconds(10)));
+
+            try
+            {
+
+                var result = await Engine(new ShiftedClock()).MeasureSingleServer(endpoint, Guid.NewGuid(), NoNameServers());
+
+                Assert.That(result.Success,                              Is.False);
+                Assert.That(result.ErrorMessage?.ToString(),             Does.Contain("round-trip delay below zero"));
+
+            }
+            finally
+            {
+                await ntsServer.ShutdownAsync();
+            }
+
+        }
+
+        #endregion
+
+        #region ADelayBelowThePrecisionOfAClockIsNone()
+
+        /// <summary>
+        /// Where the server's clock only advances in ticks, a short exchange comes out a little
+        /// below zero with nothing wrong. It is measured, and its delay is none.
+        /// </summary>
+        [Test]
+        public async Task ADelayBelowThePrecisionOfAClockIsNone()
+        {
+
+            var (ntsServer, endpoint) = await StartServer(TimeProvider: new RunawayClock(TimeSpan.FromMilliseconds(16)));
 
             try
             {
@@ -234,8 +266,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
                     var result = await engine.MeasureSingleServer(endpoint, Guid.NewGuid(), NoNameServers());
 
                     Assert.That(result.Success,                          Is.True, result.ErrorMessage?.ToString());
-                    Assert.That(result.NTP,                              Is.Not.Null);
-                    Assert.That(result.NTP!.RoundTripDelay,              Is.EqualTo(TimeSpan.Zero));
+                    Assert.That(result.NTP!.RoundTripDelay,              Is.GreaterThanOrEqualTo(TimeSpan.Zero));
 
                 }
 
@@ -317,15 +348,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         }
 
         /// <summary>
-        /// A clock that is ten seconds further on every time it is read.
+        /// A clock that is one step further on every time it is read.
         /// </summary>
-        private sealed class RunawayClock : TimeProvider
+        private sealed class RunawayClock(TimeSpan Step) : TimeProvider
         {
 
             private Int64 readings;
 
             public override DateTimeOffset GetUtcNow()
-                => base.GetUtcNow() + TimeSpan.FromSeconds(10 * Interlocked.Increment(ref readings));
+                => base.GetUtcNow() + Step * Interlocked.Increment(ref readings);
 
         }
 

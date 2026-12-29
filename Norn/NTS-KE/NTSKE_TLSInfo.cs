@@ -66,6 +66,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         public X509Certificate2?             ServerCertificate             { get; } = ServerCertificate;
 
         /// <summary>
+        /// From when the server certificate is valid, in UTC. Kept beside the certificate, as that
+        /// cannot be asked any more once it is disposed.
+        /// </summary>
+        public DateTime?                     NotBefore                     { get; } = ServerCertificate?.NotBefore.ToUniversalTime();
+
+        /// <summary>
+        /// Until when the server certificate is valid, in UTC.
+        /// </summary>
+        public DateTime?                     NotAfter                      { get; } = ServerCertificate?.NotAfter. ToUniversalTime();
+
+        /// <summary>
         /// The certificate chain sent by the server.
         /// </summary>
         public IReadOnlyList<X509Certificate2> CertificateChain            { get; } = [.. CertificateChain ?? []];

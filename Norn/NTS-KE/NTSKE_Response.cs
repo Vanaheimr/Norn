@@ -18,10 +18,12 @@
 #region Usings
 
 using System.Text;
+using System.Diagnostics;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Norn.NTP;
 
 #endregion
 
@@ -37,6 +39,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         #region Data
 
         private Int32 disposed;
+
+        /// <summary>
+        /// When the key exchange was done, by the stopwatch: neither clock is known to be right.
+        /// </summary>
+        private readonly Int64 establishedAt = Stopwatch.GetTimestamp();
 
         #endregion
 
@@ -290,6 +297,43 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         #endregion
 
+
+        #region (internal) ContradictsCertificate(ServerTime, OwnTime, StopwatchTimestamp)
+
+        /// <summary>
+        /// Whether a server gives a time at which the certificate it showed in this key exchange
+        /// was not valid, see <see cref="Plausibility.ContradictsCertificate"/>. False without a
+        /// certificate, as over SSH.
+        /// </summary>
+        /// <remarks>
+        /// Asked of the time of the key exchange and not of now: an association may outlive the
+        /// certificate it began with, and RFC 8915 § 8.5 finds a new key exchange for that "normally
+        /// not necessary".
+        /// </remarks>
+        /// <param name="ServerTime">The time the server gives.</param>
+        /// <param name="OwnTime">The time by the clock of this client.</param>
+        /// <param name="StopwatchTimestamp">When that was, by the stopwatch.</param>
+        internal Boolean ContradictsCertificate(DateTime  ServerTime,
+                                                DateTime  OwnTime,
+                                                Int64     StopwatchTimestamp)
+        {
+
+            if (TLSInfo?.NotBefore is not DateTime notBefore ||
+                TLSInfo. NotAfter  is not DateTime notAfter)
+                return false;
+
+            var age = Stopwatch.GetElapsedTime(establishedAt, StopwatchTimestamp);
+
+            return Plausibility.ContradictsCertificate(
+                       notBefore,
+                       notAfter,
+                       ServerTime - age,
+                       OwnTime    - age
+                   );
+
+        }
+
+        #endregion
 
         #region (private static) FormatRecordBody(Record)
 

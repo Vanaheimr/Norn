@@ -48,7 +48,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                                        DateTime          T1,
                                        DateTime          T2,
                                        DateTime          T4,
-                                       NTPv5Correction?  Correction);
+                                       NTPv5Correction?  Correction,
+                                       TimeSpan?         Elapsed);
 
         #endregion
 
@@ -114,7 +115,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
         #endregion
 
 
-        #region RecordValidResponse(Request, Response, T1, T4, Parameters = null)
+        #region RecordValidResponse(Request, Response, T1, T4, Parameters = null, Elapsed = null)
 
         /// <summary>
         /// The measurement a valid response completes, and the exchange it leaves behind for
@@ -126,11 +127,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
         /// <param name="T1">The client's transmit time of the request.</param>
         /// <param name="T4">The client's receive time of the response.</param>
         /// <param name="Parameters">What the corrections of § 8 need besides themselves.</param>
+        /// <param name="Elapsed">How long the exchange took by the stopwatch, from before the request was sent.</param>
         public NTPv5Measurement? RecordValidResponse(NTPv5ClientRequest          Request,
                                                      NTPv5Packet                 Response,
                                                      DateTime                    T1,
                                                      DateTime                    T4,
-                                                     NTPv5CorrectionParameters?  Parameters = null)
+                                                     NTPv5CorrectionParameters?  Parameters = null,
+                                                     TimeSpan?                   Elapsed    = null)
         {
 
             unanswered = 0;
@@ -140,7 +143,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
             var correction  = NTPv5Client.CorrectionOf(Response, Request);
 
             previous        = t2 is DateTime receive && Response.ServerCookie != 0
-                                  ? new Previous(Response.ServerCookie, T1, receive, T4, correction)
+                                  ? new Previous(Response.ServerCookie, T1, receive, T4, correction, Elapsed)
                                   : null;
 
             if (!Response.Flags.HasFlag(NTPv5Flags.InterleavedMode))
@@ -149,7 +152,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                 if (Request.Flags.HasFlag(NTPv5Flags.InterleavedMode))
                     BasicResponses++;
 
-                return NTPv5Client.Measure(T1, Response, T4, Request, Parameters);
+                return NTPv5Client.Measure(T1, Response, T4, Request, Parameters) is NTPv5Measurement basic
+                           ? basic with { Elapsed = Elapsed }
+                           : null;
 
             }
 
@@ -167,7 +172,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
 
             // § 8: Co belongs to the request of T1 and T2, Cd to the response of T3 and T4 -
             // the same, previous response.
-            return NTPv5Client.Measure(held.T1, held.T2, t3, held.T4, Interleaved: true, held.Correction, Parameters);
+            return NTPv5Client.Measure(held.T1, held.T2, t3, held.T4, Interleaved: true, held.Correction, Parameters) with { Elapsed = held.Elapsed };
 
         }
 

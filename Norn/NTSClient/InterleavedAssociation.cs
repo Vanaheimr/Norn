@@ -79,6 +79,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     {
 
         /// <summary>
+        /// How long the previous exchange took by the stopwatch, where that is known.
+        /// </summary>
+        public TimeSpan? Elapsed { get; init; }
+
+        /// <summary>
+        /// For how long the server says it held the request, T3 - T2.
+        /// </summary>
+        public TimeSpan Held
+
+            => Difference(T3, T2);
+
+
+        /// <summary>
         /// The clock offset, ((T2 - T1) + (T3 - T4)) / 2, from RFC 5905 § 8.
         /// </summary>
         public TimeSpan ClockOffset
@@ -164,6 +177,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         private UInt64?        previousRequestTransmit;
         private UInt64?        previousServerReceive;
         private UInt64?        previousOwnReceive;
+        private TimeSpan?      previousElapsed;
         private Int32          unansweredRequests;
 
         #endregion
@@ -374,7 +388,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                            T3:            Response.TransmitTimestamp.Value,
                            T4:            previousOwnReceive.Value,
                            EraReference:  Response.DestinationTime
-                       );
+                       ) { Elapsed = previousElapsed };
 
             }
 
@@ -382,7 +396,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         #endregion
 
-        #region RecordValidResponse(Response, RequestTransmit, OwnReceiveTimestamp)
+        #region RecordValidResponse(Response, RequestTransmit, OwnReceiveTimestamp, Elapsed = null)
 
         /// <summary>
         /// Remember what this exchange will contribute to the next one.
@@ -393,9 +407,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// not the estimate written into the packet.
         /// </param>
         /// <param name="OwnReceiveTimestamp">When this response arrived.</param>
+        /// <param name="Elapsed">How long that took by the stopwatch, from before the request was sent.</param>
         public void RecordValidResponse(NTPPacket  Response,
                                         UInt64     RequestTransmit,
-                                        UInt64     OwnReceiveTimestamp)
+                                        UInt64     OwnReceiveTimestamp,
+                                        TimeSpan?  Elapsed = null)
         {
 
             lock (padlock)
@@ -404,6 +420,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 previousRequestTransmit  = RequestTransmit;
                 previousServerReceive    = Response.ReceiveTimestamp;
                 previousOwnReceive       = OwnReceiveTimestamp;
+                previousElapsed          = Elapsed;
                 unansweredRequests       = 0;
 
             }
@@ -456,6 +473,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 previousRequestTransmit  = null;
                 previousServerReceive    = null;
                 previousOwnReceive       = null;
+                previousElapsed          = null;
                 unansweredRequests       = 0;
 
             }

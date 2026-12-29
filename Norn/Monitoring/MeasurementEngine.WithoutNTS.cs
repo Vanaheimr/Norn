@@ -633,7 +633,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
             if (Query.IsLoop)
                 return NotMeasured("The server's reference IDs contain this client's own: a loop (§ 7.4).", MonitoringErrorCategory.Unknown);
 
-            if (Query.Unusable is NTPv5Unusable.MissingTimestamps or NTPv5Unusable.Timescale)
+            if (Query.Unusable is NTPv5Unusable.MissingTimestamps or NTPv5Unusable.Timescale or NTPv5Unusable.HoldTime or NTPv5Unusable.Certificate)
                 return NotMeasured($"The NTPv5 response is not usable: {Query.Unusable} (§ 9.5).", MonitoringErrorCategory.Unknown);
 
             if (config.RespectKissOfDeath && !response.Poll.Equals((SByte) 127))

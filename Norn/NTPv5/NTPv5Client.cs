@@ -235,7 +235,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
         /// <summary>
         /// The era places the timestamps outside the range of a date.
         /// </summary>
-        Era
+        Era,
+
+        /// <summary>
+        /// The server says that it held the request for less than no time, or for longer than the
+        /// whole exchange took.
+        /// </summary>
+        HoldTime,
+
+        /// <summary>
+        /// The time is one at which the certificate the server showed in the key exchange was not
+        /// valid (RFC 8915 § 8.5).
+        /// </summary>
+        Certificate
 
     }
 
@@ -326,6 +338,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPv5
                                           TimeSpan?         CorrectedOffset,
                                           TimeSpan?         CorrectedDelay)
     {
+
+        /// <summary>
+        /// How long the exchange of these timestamps took by the stopwatch, from before the request
+        /// was sent, where that is known.
+        /// </summary>
+        public TimeSpan? Elapsed { get; init; }
+
+        /// <summary>
+        /// Whether the server cannot have held the request for as long as it says, T3 - T2. The
+        /// delay does not show it: eq. (2) takes its absolute value.
+        /// </summary>
+        public Boolean IsImpossible
+            => Plausibility.IsImpossibleHold(T3 - T2, Elapsed);
 
         /// <summary>
         /// Eq. (1) of § 4.1: ((T2 + T3) - (T4 + T1)) / 2.

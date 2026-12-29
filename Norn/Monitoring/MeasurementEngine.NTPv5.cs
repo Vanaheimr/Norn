@@ -190,7 +190,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
                 if (query.IsLoop)
                     return Failed("The server's reference IDs contain this client's own: a loop (§ 7.4).", MonitoringErrorCategory.Unknown);
 
-                if (query.Unusable is NTPv5Unusable.MissingTimestamps or NTPv5Unusable.Timescale)
+                if (query.Unusable is NTPv5Unusable.MissingTimestamps or NTPv5Unusable.Timescale or NTPv5Unusable.HoldTime or NTPv5Unusable.Certificate)
                     return Failed($"The NTPv5 response is not usable: {query.Unusable} (§ 9.5).", MonitoringErrorCategory.Unknown);
 
                 // A response, its poll field applied above: one step back towards the usual

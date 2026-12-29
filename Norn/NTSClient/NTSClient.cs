@@ -2470,13 +2470,27 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                                          requestPacket.TransmitTimestamp ?? 0
                                                      );
 
+                            var elapsed1    = Stopwatch.GetElapsedTime(sendStopwatchTimestamp, receiveStopwatchTimestamp1);
+
                             var validation1 = NTSResponseValidator.Validate(
                                                   ntpResponse1,
                                                   requestPacket,
                                                   requestPacket.UniqueIdentifier(),
                                                   NTSKEResponse?.S2CKey,
-                                                  RequireNTS:   NTSKEResponse is not null,
-                                                  Interleaved:  responseMode == InterleavedResponseMode.Interleaved
+                                                  RequireNTS:              NTSKEResponse is not null,
+                                                  Interleaved:             responseMode == InterleavedResponseMode.Interleaved,
+                                                  Elapsed:                 elapsed1,
+                                                  Completed:               responseMode == InterleavedResponseMode.Interleaved
+                                                                               ? interleaved?.MeasurementFor(ntpResponse1)
+                                                                               : null,
+                                                  // The receive timestamp, as the transmit timestamp of an
+                                                  // interleaved response is that of the one before it.
+                                                  ContradictsCertificate:  ntpResponse1.ReceiveTimestamp != 0 &&
+                                                                           NTSKEResponse?.ContradictsCertificate(
+                                                                               NTPPacket.NTPTimestampToDateTime(ntpResponse1.ReceiveTimestamp, destinationTime1),
+                                                                               beforeSend,
+                                                                               sendStopwatchTimestamp
+                                                                           ) == true
                                               );
 
                             if (!validation1.IsValid)
@@ -2698,7 +2712,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                     interleaved?.RecordValidResponse(
                                         ntpResponse2,
                                         actualRequestTransmit,
-                                        destinationTimestamp1
+                                        destinationTimestamp1,
+                                        elapsed1
                                     );
 
                                     var (signature2, signatureKeyId2) = VerifySignature(ntpResponse2, NTSKEResponse, SignedResponseMode, SignedResponseKeyId, TimeProvider);
@@ -2798,7 +2813,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                             interleaved?.RecordValidResponse(
                                 ntpResponse1,
                                 actualRequestTransmit,
-                                destinationTimestamp1
+                                destinationTimestamp1,
+                                elapsed1
                             );
 
                             // Asked for directly, the signature came with this response; asked

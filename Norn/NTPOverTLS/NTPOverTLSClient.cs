@@ -592,6 +592,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPOverTLS
             if (measurement.T3 < measurement.T2)
                 return Ignored("draft-ietf-ntp-ntpv5 § 9", "The server says it sent its response before it received the request.");
 
+            if (Implausible(TLSClient, measurement.T3 - measurement.T2, elapsed, measurement.T3, t4Time) is (String violated, String why))
+                return Ignored(violated, why);
+
             if (ClockSynchronized &&
                 (measurement.T3 - t4Time).Duration() > MaxDeviationWhenSynchronized)
             {
@@ -677,6 +680,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPOverTLS
             if (Elapsed > MaxTransportDelay)
                 return Ignored("REQ.TA.NTP.ProcessResponse.10", $"The response took {Elapsed.TotalSeconds:0.###} s, more than {MaxTransportDelay.TotalSeconds:0} s.");
 
+            var referenceTime   = BinaryPrimitives.ReadUInt64BigEndian(Response.AsSpan(16, 8));
+
             if (transmit == 0 || receive == 0)
                 return Ignored("REQ.TA.NTP.ProcessResponse.40", "The response carries no time: its receive or transmit timestamp is zero.");
 
@@ -686,14 +691,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPOverTLS
             if (t3Time < t2Time)
                 return Ignored("RFC 5905 A.5.1.1", "The server says it sent its response before it received the request.");
 
+            if (Implausible(TLSClient, t3Time - t2Time, Elapsed, t3Time, T4Time) is (String violated, String why))
+                return Ignored(violated, why);
+
+            if (referenceTime != 0 && Plausibility.IsSetInTheFuture(referenceTime, transmit))
+                return Ignored("RFC 5905 A.5.1.1", "The server says its clock was last set after it sent its response: the reference timestamp is later than the transmit timestamp.");
+
             if (ClockSynchronized &&
                 (t3Time - T4Time).Duration() > MaxDeviationWhenSynchronized)
             {
                 return Ignored("REQ.TA.NTP.ProcessResponse.110",
                                $"The response is {(t3Time - T4Time).Duration().TotalSeconds:0} s off the synchronized clock, more than {MaxDeviationWhenSynchronized.TotalSeconds:0} s.");
             }
-
-            var referenceTime   = BinaryPrimitives.ReadUInt64BigEndian(Response.AsSpan(16, 8));
 
             var packet          = new NTPPacket(LI:                        leap,
                                                 VN:                        version,
@@ -737,6 +746,35 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTPOverTLS
         #endregion
 
         #region (private) helpers
+
+        /// <summary>
+        /// What a server says that cannot be, and what that violates - or null.
+        /// </summary>
+        /// <remarks>
+        /// The certificate is that of this very connection, so its age is none.
+        /// </remarks>
+        private static (String Requirement, String Why)? Implausible(NTPOverTLS_TLSClient  TLSClient,
+                                                                     TimeSpan              Held,
+                                                                     TimeSpan              Elapsed,
+                                                                     DateTime              ServerTime,
+                                                                     DateTime              OwnTime)
+
+            => Plausibility.IsImpossibleHold(Held, Elapsed)
+
+                   ? ("RFC 5905 § 8",
+                      $"The server says it held the request for {Held.TotalSeconds:0.###} s of an exchange that took {Elapsed.TotalSeconds:0.###} s: a round-trip delay below zero.")
+
+                   : TLSClient.ServerCertificate is { } certificate &&
+                     Plausibility.ContradictsCertificate(certificate.NotBefore.ToUniversalTime(),
+                                                         certificate.NotAfter. ToUniversalTime(),
+                                                         ServerTime,
+                                                         OwnTime)
+
+                         ? ("RFC 8915 § 8.5",
+                            "The server gives a time outside the validity period of its certificate.")
+
+                         : null;
+
 
         private static NTPOverTLSResult Failed(NTPOverTLS_TLSClient  TLSClient,
                                                String                ErrorMessage,

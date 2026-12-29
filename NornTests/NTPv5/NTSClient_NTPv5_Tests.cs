@@ -346,6 +346,88 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
         #endregion
 
+        #region AHoldTimeThatCannotBe_IsNotUsable(Minutes)
+
+        /// <summary>
+        /// A server that says it held the request for two hours, or sent its answer before it was
+        /// asked. The delay does not show it, as NTPv5 takes its absolute value.
+        /// </summary>
+        [TestCase(120)]
+        [TestCase(-120)]
+        public async Task AHoldTimeThatCannotBe_IsNotUsable(Int32 Minutes)
+        {
+
+            await using var fake = new ScriptedServer(request => [ Answer(request, Held: TimeSpan.FromMinutes(Minutes)) ]);
+
+            using var client = ClientOf(fake.Port);
+
+            var result = await client.QueryNTPv5();
+
+            Assert.That(result.Success,   Is.True, result.ErrorMessage);
+            Assert.That(result.Unusable,  Is.EqualTo(NTPv5Unusable.HoldTime));
+            Assert.That(result.IsUsable,  Is.False);
+
+        }
+
+        #endregion
+
+        #region ATimeBeyondTheCertificate_IsNotUsable()
+
+        /// <summary>
+        /// RFC 8915 § 8.5, for the time of NTPv5: a server whose clock is ninety days ahead shows a
+        /// certificate that would have expired by then.
+        /// </summary>
+        [Test]
+        public async Task ATimeBeyondTheCertificate_IsNotUsable()
+        {
+
+            var clock  = new AdjustableClock();
+
+            var ahead  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+                                                                   NTSPort:             FreePorts.UDP(),
+                                                                   MasterKeysFilePath:  null,
+                                                                   TimeProvider:        clock,
+                                                                   NTPv5:               NTPv5Support.Draft));
+
+            try
+            {
+
+                using var client = ClientOf(ahead.UDPPort, ServerForKeyExchange: ahead);
+
+                var ke      = await client.GetNTSKERecords();
+                Assert.That(ke.Success,        Is.True, ke.ErrorMessage);
+
+                var honest  = await client.QueryNTPv5(NTSKEResponse: ke.Response);
+                Assert.That(honest.IsUsable,   Is.True, $"{honest.ErrorMessage} {honest.Unusable}");
+
+                // The certificate is the one of the start, good for thirty days. The key exchange
+                // is a new one, as the server no longer opens cookies that are ninety days old.
+                clock.Ahead = TimeSpan.FromDays(90);
+
+                var later   = await client.GetNTSKERecords();
+                Assert.That(later.Success,     Is.True, later.ErrorMessage);
+
+                var lie     = await client.QueryNTPv5(NTSKEResponse: later.Response);
+                Assert.That(lie.Success,       Is.True, lie.ErrorMessage);
+                Assert.That(lie.Unusable,      Is.EqualTo(NTPv5Unusable.Certificate));
+                Assert.That(lie.IsUsable,      Is.False);
+
+            }
+            finally
+            {
+                await ahead.ShutdownAsync();
+            }
+
+        }
+
+        private sealed class AdjustableClock : TimeProvider
+        {
+            public TimeSpan Ahead { get; set; }
+            public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Ahead;
+        }
+
+        #endregion
+
         #region OnlyInvalidResponses_FailTheQuery_WithTheFirstOfThem()
 
         /// <summary>
@@ -526,7 +608,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                                      UInt64?      ClientCookie  = null,
                                      NTPv5Flags   Flags         = NTPv5Flags.None,
                                      Byte         Stratum       = 1,
-                                     SByte        Poll          = 4)
+                                     SByte        Poll          = 4,
+                                     TimeSpan?    Held          = null)
         {
 
             var now = DateTime.UtcNow;
@@ -538,7 +621,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                                    Flags:              Flags,
                                    ClientCookie:       ClientCookie ?? Request.ClientCookie,
                                    ReceiveTimestamp:   NTPv5Client_Tests.Timestamp(now),
-                                   TransmitTimestamp:  NTPv5Client_Tests.Timestamp(now),
+                                   TransmitTimestamp:  NTPv5Client_Tests.Timestamp(now + (Held ?? TimeSpan.Zero)),
                                    ExtensionFields:    [ NTPv5ExtensionField.DraftIdentification() ]).ToByteArray();
 
         }
