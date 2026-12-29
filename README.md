@@ -117,6 +117,35 @@ var metrics = server.Metrics;
 Console.WriteLine(metrics.NTPRequestsReceived);
 ```
 
+### Metrics
+
+A running server publishes its counters through `System.Diagnostics.Metrics`, as the meter
+`Vanaheimr.Norn.NTS.Server`, and every `TimeSourceGroup` what became of its rounds, as
+`Vanaheimr.Norn.TimeSync`: for an OpenTelemetry exporter, or to look at from outside:
+
+```powershell
+dotnet-counters monitor --process-id 1234 --counters Vanaheimr.Norn.NTS.Server,Vanaheimr.Norn.TimeSync
+```
+
+| Instrument | Tags | |
+|---|---|---|
+| `norn.ntp.server.requests` | `norn.transport`: `udp`, `tls`, `ssh` | requests received |
+| `norn.ntp.server.requests.refused` | `norn.reason`: `access_list`, `rate_limit`, `too_many`, `without_nts`, `invalid`, `failed` | requests that got no time |
+| `norn.ntp.server.requests.active` | | being answered right now |
+| `norn.ntp.server.responses`, `.signed`, `norn.ntp.server.kisses` | `norn.transport`: `udp_or_ssh`, `tls` | responses sent |
+| `norn.ntp.server.response.duration` | | seconds from reception to sending |
+| `norn.ntp.server.ntpv5.requests`, `.responses`, `.naks` | | those of NTPv5 |
+| `norn.ntske.server.connections`, `.refused`, `.active` | `norn.reason`: `access_list`, `too_many`, `invalid`, `failed` | key exchanges |
+| `norn.ntske.server.responses`, `norn.ntske.server.duration` | | their responses, and how long they take over TLS |
+| `norn.ntp_over_tls.server.connections`, `norn.ntp_over_ssh.server.channels`, each with `.refused` | `norn.reason` | the other transports |
+| `norn.timesync.rounds` | `norn.group`, `norn.outcome`: `usable`, `servers_disagree`, `too_few_servers`, `nothing_answered` | rounds of a group |
+| `norn.timesync.offset`, `norn.timesync.spread` | `norn.group` | seconds the clock is behind, seconds the servers are apart |
+| `norn.timesync.server.answers` | `norn.group`, `server.address`, `norn.result`: `agreed`, `set_aside`, `undecided`, `failed` | what was made of a server's answers |
+| `norn.timesync.server.offset`, `norn.timesync.server.root_distance` | `norn.group`, `server.address` | seconds, and how wrong they can be |
+
+Those of a server carry its port as `server.port`. Worth an alarm: `norn.timesync.rounds` other than
+`usable`, and `set_aside` for a server of your own.
+
 ### Production server with certificate
 
 For production deployments, provide a real TLS certificate and matching private

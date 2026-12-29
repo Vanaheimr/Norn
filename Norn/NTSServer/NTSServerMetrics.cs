@@ -166,6 +166,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// How many NTP responses went out over TLS.
         /// </summary>
         public Int64 NTPOverTLSResponsesSent          { get; } = NTPOverTLSResponsesSent;
+
+        /// <summary>
         /// How many channels of NTP over SSH were opened and served.
         /// </summary>
         public Int64 NTPOverSSHChannelsOpened         { get; } = NTPOverSSHChannelsOpened;

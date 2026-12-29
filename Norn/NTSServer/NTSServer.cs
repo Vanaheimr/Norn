@@ -181,6 +181,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         private readonly         SemaphoreSlim                            ntskeConnectionSemaphore;
         private readonly         SemaphoreSlim                            sshNtskeConnectionSemaphore;
         private readonly         Boolean                                  ownsDNSClient;
+        private volatile         NTSServerMeter?                          meter;
         private                  Int32                                    disposed;
         private readonly         ConcurrentDictionary<System.Net.IPAddress, Int32>  ntskeConnectionsPerClient = [];
         private readonly         Boolean                                  advertiseExternalURLs;
@@ -640,7 +641,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         }
 
         /// <summary>
-        /// A point-in-time snapshot of the NTS server counters.
+        /// A point-in-time snapshot of the NTS server counters. While the server runs they are
+        /// published as metrics, too: see <see cref="NTSServerMeter"/>.
         /// </summary>
         public NTSServerMetrics      Metrics
             => new (
@@ -2621,6 +2623,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             #endregion
 
+            // Last, so that a server that could not start, its port being taken, publishes nothing.
+            meter = new NTSServerMeter(this,
+                                       OpenKeyExchanges:  () => MaxConcurrentNTSKEConnections - ntskeConnectionSemaphore.CurrentCount,
+                                       OpenNTPRequests:   () => MaxConcurrentNTPRequests      - ntpRequestSemaphore.     CurrentCount);
+
         }
 
         #endregion
@@ -2937,6 +2944,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                     System.Threading.Interlocked.Increment(ref ntskeConnectionsAccepted);
 
+                    var acceptedAtTicks = TimeProvider.GetTimestamp();
+
                     // RFC 8633 § 5.1, before the TLS handshake: an address that may not query
                     // this server is not shown its certificate either.
                     if (!AccessList.IsEveryone &&
@@ -3093,6 +3102,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                             await tlsServerProtocol.Stream.FlushAsync(requestCTS.Token).
                                                               ConfigureAwait(false);
                             System.Threading.Interlocked.Increment(ref ntskeResponsesSent);
+                            meter?.KeysExchanged(TimeProvider.GetElapsedTime(acceptedAtTicks));
 
                             tlsServerProtocol.Close();
 
@@ -3152,6 +3162,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         {
 
             cts?.Cancel();
+
+            meter?.Dispose();
+            meter = null;
 
             // Its own sockets are closed. Those it was handed are not: the cancellation ends
             // what waits on them, and they stay open for the next server made.
@@ -3451,6 +3464,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
                 System.Threading.Interlocked.Increment(ref ntpResponsesSent);
 
+                if (meter is { MeasuresResponses: true } listenedTo)
+                    listenedTo.Answered(TimeProvider.GetElapsedTime(ReceivedAtTicks));
+
                 if (toBeSigned && signingKeyPair is not null)
                 {
 
@@ -3614,6 +3630,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
             System.Threading.Interlocked.Increment(ref ntpResponsesSent);
             System.Threading.Interlocked.Increment(ref ntpv5ResponsesSent);
+
+            if (meter is { MeasuresResponses: true } listenedTo)
+                listenedTo.Answered(TimeProvider.GetElapsedTime(ReceivedAtTicks));
 
             // The flags of the header as sent (§ 6: octets 14 and 15), which say what this
             // response was, rather than what was asked for.

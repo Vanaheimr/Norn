@@ -190,6 +190,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
                 var round    = await Engine.MeasureServersParallel(band, DNSClient, CancellationToken, Preflight);
                 var verdict  = TimeSyncVerdict.From(round.ServerResults, MinServers, MaxDeviation, Agreement);
 
+                TimeSyncMeter.Record(Name, verdict);
+
                 if (verdict.IsUsable)
                     return verdict;
 
