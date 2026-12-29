@@ -348,6 +348,52 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
         #endregion
 
+        #region Validate_KnowsWhatIsLater_AcrossTheRollover()
+
+        /// <summary>
+        /// The 32 bits of seconds begin again on 7 February 2036, 06:28:16 UTC. A request that
+        /// arrives right before that and is answered right after has a transmit timestamp close to
+        /// zero, which is later than its receive timestamp all the same - and the other way round
+        /// it is earlier, although the larger number.
+        /// </summary>
+        [Test]
+        public void Validate_KnowsWhatIsLater_AcrossTheRollover()
+        {
+
+            const UInt64 before    = 0xFFFFFFFF_FFF00000;
+            const UInt64 after     = 0x00000000_00100000;
+
+            var uniqueId  = Enumerable.Range(1, 32).Select(value => (Byte) value).ToArray();
+            var request   = CreateRequest(uniqueId);
+
+            NTSResponseValidationResult Judge(UInt64 Received, UInt64 Transmitted)
+                => NTSResponseValidator.Validate(
+                       new NTPResponse(
+                           LI:                   0,
+                           Mode:                 4,
+                           Stratum:              2,
+                           ReferenceTimestamp:   before - (60UL << 32),
+                           OriginateTimestamp:   request.TransmitTimestamp!.Value,
+                           ReceiveTimestamp:     Received,
+                           TransmitTimestamp:    Transmitted,
+                           Extensions:           [],
+                           Request:              request
+                       ),
+                       request,
+                       RequireNTS:  false,
+                       Elapsed:     TimeSpan.FromMilliseconds(1)
+                   );
+
+            Assert.Multiple(() => {
+                Assert.That(Judge(before, after).IsValid,       Is.True,  Judge(before, after).ErrorMessage);
+                Assert.That(Judge(after,  before).IsValid,      Is.False, "answered before it was asked");
+                Assert.That(Judge(after,  before).ErrorMessage, Does.Contain("receive timestamp is later than its transmit timestamp"));
+            });
+
+        }
+
+        #endregion
+
         #region Validate_JudgesAnInterleavedResponse_ByTheExchangeItCompletes()
 
         /// <summary>

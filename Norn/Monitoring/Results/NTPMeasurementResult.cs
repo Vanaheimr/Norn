@@ -176,6 +176,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.Monitoring
         public Double                   RootDispersionSeconds         { get; init; }
 
         /// <summary>
+        /// How far this measurement may be from the true time at most, by its delay and by what
+        /// the server says of itself: the root distance of RFC 5905 § 11.2, App. A.5.5.2, in
+        /// seconds.
+        /// </summary>
+        /// <remarks>
+        /// Half of the way there and back to the server and from it on to its source of time,
+        /// as all of the delay may have been on one side; its dispersion; and the precision of
+        /// its clock. The delay counts as MINDISP, 5 ms, at least: over the loopback, two clocks
+        /// that are both right are further apart than the packets take.
+        ///
+        /// True for a server that is honest. One that is not says what it likes.
+        /// </remarks>
+        public Double                   RootDistanceSeconds
+            => Math.Max(RootDelaySeconds + RoundTripDelay.TotalSeconds, 0.005) / 2 +
+               RootDispersionSeconds +
+               Math.Pow(2, Precision);
+
+        /// <summary>
         /// Reference identifier (e.g., "PTB", "GPS", "PPS").
         /// </summary>
         public String                   ReferenceId                   { get; init; } = "";

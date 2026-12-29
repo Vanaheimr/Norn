@@ -128,9 +128,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             // the *previous* response, which necessarily predates the receive timestamp beside
             // it — so this check, correct as it is for an ordinary response, rejects every
             // conformant interleaved one.
+            //
+            // By their difference as a signed number and not as the numbers they are: a server
+            // that receives a request right before the rollover of 2036 and answers it right
+            // after has a transmit timestamp that is next to nothing, and later all the same.
             if (!Interleaved &&
                 Response.TransmitTimestamp.HasValue &&
-                Response.ReceiveTimestamp > Response.TransmitTimestamp.Value)
+                (Int64) unchecked(Response.TransmitTimestamp.Value - Response.ReceiveTimestamp) < 0)
                 Add(NTSQueryErrorCategory.Protocol, "NTP response receive timestamp is later than its transmit timestamp.");
 
             // The same of an interleaved response is about the previous exchange, whose transmit

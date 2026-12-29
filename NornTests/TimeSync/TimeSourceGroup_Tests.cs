@@ -275,7 +275,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                 Assert.That(verdict.Answered,                   Is.EqualTo(4));
                 Assert.That(verdict.Agreeing,                   Is.EqualTo(3));
                 Assert.That(verdict.Offset?.TotalMilliseconds,  Is.EqualTo(12),  "the median of those that agree, not of all four");
-                Assert.That(verdict.ToString(),                 Is.EqualTo("+12.0 ms from 4 server(s), spread 89990.0 ms - beyond the agreed deviation, 3 agree"));
+                Assert.That(verdict.ToString(),                 Is.EqualTo("+12.0 ms from 4 server(s), spread 89990.0 ms - beyond the agreed deviation, 3 agree, without liar"));
             });
 
         }
@@ -460,6 +460,216 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                 Assert.That(verdict.Outcome,  Is.EqualTo(TimeSyncOutcome.ServersDisagree));
                 Assert.That(verdict.Offset,   Is.Null);
             });
+
+        }
+
+        #endregion
+
+        #region Within the root distance: RFC 5905 § 11.2.1
+
+        /// <summary>
+        /// An answer that says how wrong it can be, in milliseconds.
+        /// </summary>
+        private static NTSMeasurementResult Within(String Name, Double OffsetMilliseconds, Double ErrorMilliseconds, Double CorrectionMilliseconds = 0)
+
+            => new (DomainName.Parse(Name),
+                    Guid.Empty) {
+
+                   Success  = true,
+                   NTP      = new NTPMeasurementResult {
+                                  Success                 = true,
+                                  NTSAuthenticationValid  = true,
+                                  Offset                  = TimeSpan.FromMilliseconds(OffsetMilliseconds),
+                                  OffsetCorrection        = TimeSpan.FromMilliseconds(CorrectionMilliseconds),
+                                  RoundTripDelay          = TimeSpan.FromMilliseconds(2 * ErrorMilliseconds),
+                                  Precision               = -30
+                              }
+
+               };
+
+        private static TimeSyncVerdict Strict(Byte MinServers, params NTSMeasurementResult[] Answers)
+            => TimeSyncVerdict.From(Answers, MinServers, oneMinute, TimeSourceAgreement.WithinRootDistance);
+
+        private static String[] Names(IEnumerable<NTSMeasurementResult> Results)
+            => [ .. Results.Select(result => result.ServerHostname.Trimmed).Order() ];
+
+
+        /// <summary>
+        /// Two servers fifty seconds apart are below a MaxDeviation of a minute, and by that rule
+        /// the time is in the middle, where neither has it. By what each says of its own error one
+        /// of them is wrong - and with a third it is known which.
+        /// </summary>
+        [Test]
+        public void ALieBelowMaxDeviationIsFoundByTheRootDistance()
+        {
+
+            var a     = Within("a",      10, 20);
+            var b     = Within("b",      16, 20);
+            var liar  = Within("liar", 50_000, 20);
+
+            var paper = TimeSyncVerdict.From([ a, liar ], 2, oneMinute);
+            var two   = Strict(2, a, liar);
+            var three = Strict(2, a, liar, b);
+
+            Assert.Multiple(() => {
+
+                Assert.That(paper.Outcome,                      Is.EqualTo(TimeSyncOutcome.Usable), "the rule of the white paper, and the default");
+                Assert.That(paper.Offset?.TotalMilliseconds,    Is.EqualTo(25_005));
+
+                Assert.That(two.Outcome,                        Is.EqualTo(TimeSyncOutcome.ServersDisagree));
+                Assert.That(two.Offset,                         Is.Null);
+                Assert.That(two.SetAside,                       Is.Empty, "one of them is wrong, and it is not known which");
+                Assert.That(two.ToString(),                     Does.Contain("1 can be right at once"));
+
+                Assert.That(three.Outcome,                      Is.EqualTo(TimeSyncOutcome.Usable));
+                Assert.That(three.Offset?.TotalMilliseconds,    Is.EqualTo(13).Within(0.001));
+                Assert.That(three.Agreeing,                     Is.EqualTo(2));
+                Assert.That(three.Answered,                     Is.EqualTo(3));
+                Assert.That(Names(three.SetAside),              Is.EqualTo(new[] { "liar" }));
+                Assert.That(three.ToString(),                   Does.EndWith("without liar"));
+
+            });
+
+        }
+
+        /// <summary>
+        /// What one server can do to four, whatever it says.
+        /// </summary>
+        [TestCase(-5000)]
+        [TestCase(  100)]
+        [TestCase( 5000)]
+        [TestCase(3_600_000)]
+        public void OneLiarAmongFourMovesNothing(Double Lie)
+        {
+
+            var verdict = Strict(3, Within("a", 1, 10), Within("liar", Lie, 1), Within("b", 2, 10), Within("c", 3, 10));
+
+            Assert.That(verdict.Offset?.TotalMilliseconds,  Is.EqualTo(2).Within(0.001), verdict.ToString());
+            Assert.That(Names(verdict.SetAside),            Is.EqualTo(new[] { "liar" }));
+
+        }
+
+        /// <summary>
+        /// Two against two, or a majority smaller than the quorum, is no time.
+        /// </summary>
+        [Test]
+        public void HalfOfThemIsNoMajority()
+        {
+            Assert.That(Strict(2, Within("a", 0, 5), Within("b", 1, 5), Within("c", 900, 5), Within("d", 901, 5)).Outcome,  Is.EqualTo(TimeSyncOutcome.ServersDisagree));
+            Assert.That(Strict(3, Within("a", 0, 5), Within("b", 1, 5), Within("c", 900, 5)).Outcome,                       Is.EqualTo(TimeSyncOutcome.ServersDisagree));
+            Assert.That(Strict(3, Within("a", 0, 5), Within("b", 1, 5)).Outcome,                                            Is.EqualTo(TimeSyncOutcome.TooFewServers));
+            Assert.That(Strict(1).Outcome,                                                                                  Is.EqualTo(TimeSyncOutcome.NothingAnswered));
+        }
+
+        /// <summary>
+        /// The middle one agrees with either of the others, and they do not with each other: two
+        /// majorities, two times.
+        /// </summary>
+        [Test]
+        public void TwoMajoritiesAreNoTime()
+        {
+
+            var verdict = Strict(2, Within("a", 0, 10), Within("b", 15, 10), Within("c", 30, 10));
+
+            Assert.That(verdict.Outcome,   Is.EqualTo(TimeSyncOutcome.ServersDisagree), verdict.ToString());
+            Assert.That(verdict.Agreeing,  Is.EqualTo(2));
+
+        }
+
+        /// <summary>
+        /// Two that are near and precise contradict each other by little, and two that are far
+        /// agree with both. That is no reason to have no time: it is somewhere between the two.
+        /// </summary>
+        [Test]
+        public void TwoPreciseServersThatDifferByLittle_AreNoReasonToHaveNoTime()
+        {
+
+            var verdict = Strict(3, Within("far-1", 8, 40), Within("far-2", 9, 40), Within("near-1", 0, 5), Within("near-2", 20, 5));
+
+            Assert.That(verdict.IsUsable,                    Is.True, verdict.ToString());
+            Assert.That(verdict.Offset?.TotalMilliseconds,   Is.EqualTo(8.5).Within(0.001));
+            Assert.That(verdict.SetAside,                    Is.Empty);
+
+        }
+
+        /// <summary>
+        /// A server that is far away and says so agrees with the ones that are near, and does not
+        /// pull the time to itself.
+        /// </summary>
+        [Test]
+        public void AServerFarAwayDoesNotMoveTheTimeOfOneThatIsNear()
+        {
+
+            var verdict = Strict(2, Within("near", 0, 5), Within("far", 400, 500));
+
+            Assert.That(verdict.IsUsable,                    Is.True, verdict.ToString());
+            Assert.That(verdict.Offset?.TotalMilliseconds,   Is.EqualTo(5).Within(0.001), "the last at which both can be right, and not the 200 in the middle");
+
+        }
+
+        /// <summary>
+        /// Who may be wrong by anything agrees with everybody, and is not one more that says so.
+        /// </summary>
+        [Test]
+        public void AServerThatSaysNothingIsNotCounted()
+        {
+
+            var vague    = Within("vague", 5000, 6000);
+            var verdict  = Strict(2, Within("liar", 5000, 10), vague);
+
+            Assert.That(verdict.Outcome,           Is.EqualTo(TimeSyncOutcome.TooFewServers));
+            Assert.That(verdict.Answered,          Is.EqualTo(1));
+            Assert.That(Names(verdict.SetAside),   Is.EqualTo(new[] { "vague" }));
+
+            // An NTPv5 server may leave its root dispersion open, which is no number at all.
+            var open     = new NTSMeasurementResult(DomainName.Parse("open"), Guid.Empty) {
+                               Success  = true,
+                               NTP      = new NTPMeasurementResult { Success = true, NTSAuthenticationValid = true, RootDispersionSeconds = Double.PositiveInfinity }
+                           };
+
+            Assert.That(Strict(1, open).Outcome,   Is.EqualTo(TimeSyncOutcome.NothingAnswered));
+
+        }
+
+        /// <summary>
+        /// Two clocks on one machine are further apart than half of a round trip over the loopback.
+        /// </summary>
+        [Test]
+        public void AShortDelayIsNoPreciseClock()
+            => Assert.That(Strict(2, Within("a", 0, 0.02), Within("b", 4, 0.02)).IsUsable, Is.True);
+
+        /// <summary>
+        /// The delay bounds the error of what was measured. A correction for a path known to be
+        /// uneven moves the time, and not what is possible.
+        /// </summary>
+        [Test]
+        public void AKnownAsymmetryIsNoContradiction()
+        {
+
+            // Both measured 0; of the first it is known that all of the delay is on one side.
+            var verdict = Strict(2, Within("uneven", 40, 45, CorrectionMilliseconds: 40), Within("near", 38, 5));
+
+            Assert.That(verdict.IsUsable,                    Is.True, verdict.ToString());
+            Assert.That(verdict.Offset?.TotalMilliseconds,   Is.EqualTo(39).Within(0.001));
+
+            // It measured 0 and may be wrong by 45: at 80 it is not, whatever is known of the path.
+            Assert.That(Strict(2, Within("uneven", 40, 45, CorrectionMilliseconds: 40), Within("beyond", 80, 5)).Outcome,
+                        Is.EqualTo(TimeSyncOutcome.ServersDisagree));
+
+        }
+
+        /// <summary>
+        /// The rule of the white paper names whom it outvoted, too.
+        /// </summary>
+        [Test]
+        public void WhoIsOutvotedIsNamedByEitherRule()
+        {
+
+            var verdict = TimeSyncVerdict.From([ Answer("a", 0), Answer("liar", 90_000), Answer("b", 10) ], 2, oneMinute);
+
+            Assert.That(verdict.IsUsable,          Is.True);
+            Assert.That(Names(verdict.SetAside),   Is.EqualTo(new[] { "liar" }));
+            Assert.That(verdict.Agreement,         Is.EqualTo(TimeSourceAgreement.WithinMaxDeviation));
 
         }
 

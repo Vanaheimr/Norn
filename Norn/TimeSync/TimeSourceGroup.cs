@@ -95,6 +95,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// </summary>
         public TimeSpan                        MaxDeviation  { get; }
 
+        /// <summary>
+        /// When the answers count as agreeing: within <see cref="MaxDeviation"/>, or where
+        /// they can all be right at once.
+        /// </summary>
+        /// <remarks>
+        /// The latter needs servers that say honestly how good they are, and finds one that is
+        /// wrong by seconds where the former waits for a minute. MaxDeviation then only says
+        /// from where on the disagreement is written down.
+        /// </remarks>
+        public TimeSourceAgreement             Agreement     { get; }
+
         #endregion
 
         #region Constructor(s)
@@ -106,16 +117,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <param name="Sources">Its servers.</param>
         /// <param name="MinServers">How many must answer for the group to have a time (default: 1, which believes a single server - see <see cref="MinServers"/>).</param>
         /// <param name="MaxDeviation">The gap at which their disagreement is recorded, and within which a majority must agree (default: 60 seconds).</param>
+        /// <param name="Agreement">When the answers count as agreeing (default: within MaxDeviation, as the white paper has it).</param>
         public TimeSourceGroup(String                          Name,
                                IEnumerable<NTSServerEndpoint>  Sources,
                                Byte?                           MinServers     = null,
-                               TimeSpan?                       MaxDeviation   = null)
+                               TimeSpan?                       MaxDeviation   = null,
+                               TimeSourceAgreement             Agreement      = TimeSourceAgreement.WithinMaxDeviation)
         {
 
             this.Name          = Name;
             this.sources       = [.. Sources];
             this.MinServers    = MinServers   ?? 1;
             this.MaxDeviation  = MaxDeviation ?? TimeSpan.FromSeconds(60);
+            this.Agreement     = Agreement;
 
         }
 
@@ -175,7 +189,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
             {
 
                 var round    = await Engine.MeasureServersParallel(band, DNSClient, CancellationToken, Preflight);
-                var verdict  = TimeSyncVerdict.From(round.ServerResults, MinServers, MaxDeviation);
+                var verdict  = TimeSyncVerdict.From(round.ServerResults, MinServers, MaxDeviation, Agreement);
 
                 if (verdict.IsUsable)
                     return verdict;
@@ -184,7 +198,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
 
             }
 
-            return lastVerdict ?? TimeSyncVerdict.From([], MinServers, MaxDeviation);
+            return lastVerdict ?? TimeSyncVerdict.From([], MinServers, MaxDeviation, Agreement);
 
         }
 

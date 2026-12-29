@@ -44,7 +44,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
 
         /// <summary>
         /// Enough servers answered, and they do not agree: no majority of them lies
-        /// within the group's MaxDeviation of one another, or that majority is
+        /// within the group's MaxDeviation of one another - or, where the group asks
+        /// for that, can be right at once -, or that majority is
         /// smaller than the number the group insists on. There is no time here -
         /// only several, and nothing to choose between them by.
         /// </summary>
@@ -70,6 +71,20 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
     public class TimeSyncVerdict
     {
 
+        #region Data
+
+        /// <summary>
+        /// The root distance from which on a server says too little about the time to
+        /// be counted, in seconds: MAXDIST of RFC 5905, App. A.5.5.3.
+        /// </summary>
+        /// <remarks>
+        /// An answer that may be wrong by anything agrees with everybody. Counted, it
+        /// would make a majority of any one other server.
+        /// </remarks>
+        public const Double MaxRootDistance = 1.0;
+
+        #endregion
+
         #region Properties
 
         /// <summary>
@@ -89,6 +104,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         ///
         /// Where the answers lie further apart than MaxDeviation, it is the median
         /// of those that agree, and there is one only if they are the majority.
+        ///
+        /// Where they have to agree within their root distance it is that as well, and
+        /// no further than where all of them can be right.
         /// </remarks>
         public TimeSpan?                            Offset             { get; }
 
@@ -117,9 +135,27 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <summary>
         /// How many of the answers agree: the size of the largest set of them that
         /// lie within MaxDeviation of one another. All of them, where the spread
-        /// stayed below it.
+        /// stayed below it. Under <see cref="TimeSourceAgreement.WithinRootDistance"/>
+        /// the size of the largest set that can be right at once.
         /// </summary>
         public Int32                                Agreeing           { get; }
+
+        /// <summary>
+        /// By which rule they had to agree.
+        /// </summary>
+        public TimeSourceAgreement                  Agreement          { get; }
+
+        /// <summary>
+        /// The servers that answered in a way that could be trusted, and were not
+        /// believed: outvoted by those that agree - the falsetickers of RFC 5905 - or,
+        /// under <see cref="TimeSourceAgreement.WithinRootDistance"/>, unable to say
+        /// what the time is to within <see cref="MaxRootDistance"/>.
+        /// </summary>
+        /// <remarks>
+        /// Where the servers disagree without a majority nobody was outvoted, and it is
+        /// not known who is wrong: then those that contradict each other are not in here.
+        /// </remarks>
+        public IReadOnlyList<NTSMeasurementResult>  SetAside           { get; }
 
         /// <summary>
         /// How many servers answered in a way that could be trusted.
@@ -154,7 +190,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
                                 Int32                                Answered,
                                 Int32                                Required,
                                 IReadOnlyList<NTSMeasurementResult>  Results,
-                                Int32?                               Agreeing   = null)
+                                Int32?                               Agreeing   = null,
+                                TimeSourceAgreement                  Agreement  = TimeSourceAgreement.WithinMaxDeviation,
+                                IReadOnlyList<NTSMeasurementResult>? SetAside   = null)
         {
 
             this.Outcome            = Outcome;
@@ -165,6 +203,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
             this.Agreeing           = Agreeing ?? Answered;
             this.Required           = Required;
             this.Results            = Results;
+            this.Agreement          = Agreement;
+            this.SetAside           = SetAside ?? [];
 
         }
 
@@ -229,7 +269,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
 
         #endregion
 
-        #region (static) From(Results, MinServers, MaxDeviation)
+        #region (static) From(Results, MinServers, MaxDeviation, Agreement = WithinMaxDeviation)
 
         /// <summary>
         /// Decide what a round of measurements amounts to.
@@ -237,16 +277,22 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <param name="Results">The measurements of one round.</param>
         /// <param name="MinServers">How many trustworthy answers the group insists on.</param>
         /// <param name="MaxDeviation">The gap at which the spread must be written down.</param>
+        /// <param name="Agreement">When the answers count as agreeing (default: within MaxDeviation, as the white paper has it).</param>
         public static TimeSyncVerdict From(IReadOnlyList<NTSMeasurementResult>  Results,
                                            Byte                                 MinServers,
-                                           TimeSpan                             MaxDeviation)
+                                           TimeSpan                             MaxDeviation,
+                                           TimeSourceAgreement                  Agreement   = TimeSourceAgreement.WithinMaxDeviation)
         {
 
             var required  = Math.Max((Int32) MinServers, 1);
-            var offsets   = Results.Where (CanBeTrusted).
-                                    Select(result => result.NTP!.Offset).
-                                    Order().
+            var trusted   = Results.Where  (CanBeTrusted).
+                                    OrderBy(result => result.NTP!.Offset).
                                     ToArray();
+
+            if (Agreement == TimeSourceAgreement.WithinRootDistance)
+                return FromRootDistances(Results, trusted, required, MaxDeviation);
+
+            var offsets   = trusted.Select(result => result.NTP!.Offset).ToArray();
 
             if (offsets.Length == 0)
                 return new TimeSyncVerdict(
@@ -342,22 +388,149 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
             // there is no middle one and the two either side are averaged, which
             // is the usual reading of a median and keeps two servers from having
             // to agree exactly before their answer can be used.
-            var agreeing  = offsets.AsSpan(agreeingFrom, agreeingCount);
-
-            var median    = agreeing.Length % 2 == 1
-                                ? agreeing[agreeing.Length / 2]
-                                : (agreeing[agreeing.Length / 2 - 1] + agreeing[agreeing.Length / 2]) / 2;
-
             return new TimeSyncVerdict(
                        TimeSyncOutcome.Usable,
-                       median,
+                       Median(offsets.AsSpan(agreeingFrom, agreeingCount)),
                        spread,
                        deviationExceeded,
                        offsets.Length,
                        required,
                        Results,
-                       agreeingCount
+                       agreeingCount,
+                       SetAside: [ .. trusted[..agreeingFrom], .. trusted[(agreeingFrom + agreeingCount)..] ]
                    );
+
+        }
+
+        #endregion
+
+        #region (private static) Median(Sorted)
+
+        private static TimeSpan Median(ReadOnlySpan<TimeSpan> Sorted)
+
+            => Sorted.Length % 2 == 1
+                   ?  Sorted[Sorted.Length / 2]
+                   : (Sorted[Sorted.Length / 2 - 1] + Sorted[Sorted.Length / 2]) / 2;
+
+        #endregion
+
+        #region (private static) FromRootDistances(Results, Trusted, Required, MaxDeviation)
+
+        /// <summary>
+        /// The selection of RFC 5905 § 11.2.1: what the time is by the servers that can
+        /// all be right at once, where they are the majority.
+        /// </summary>
+        /// <param name="Results">The measurements of the round.</param>
+        /// <param name="Trusted">Those that can be trusted, by their offset.</param>
+        /// <param name="Required">How many have to agree at least.</param>
+        /// <param name="MaxDeviation">The gap at which the spread must be written down.</param>
+        private static TimeSyncVerdict FromRootDistances(IReadOnlyList<NTSMeasurementResult>  Results,
+                                                         NTSMeasurementResult[]               Trusted,
+                                                         Int32                                Required,
+                                                         TimeSpan                             MaxDeviation)
+        {
+
+            var fit                = Trusted.Where(result => result.NTP!.RootDistanceSeconds <  MaxRootDistance).ToArray();
+            var setAside           = Trusted.Except(fit).ToList();
+            var spread             = fit.Length > 0
+                                         ? fit[^1].NTP!.Offset - fit[0].NTP!.Offset
+                                         : (TimeSpan?) null;
+            var deviationExceeded  = spread >= MaxDeviation;
+
+            TimeSyncVerdict Verdict(TimeSyncOutcome Outcome, Int32 Agreeing, TimeSpan? Offset = null)
+                => new (Outcome,
+                        Offset,
+                        spread,
+                        deviationExceeded,
+                        fit.Length,
+                        Required,
+                        Results,
+                        Agreeing,
+                        TimeSourceAgreement.WithinRootDistance,
+                        setAside);
+
+            if (fit.Length == 0)
+                return Verdict(TimeSyncOutcome.NothingAnswered, 0);
+
+            if (fit.Length < Required)
+                return Verdict(TimeSyncOutcome.TooFewServers, fit.Length);
+
+            // Where the true time is by each of them. Around what was measured and not around
+            // what is known about the path made of it: the delay bounds the error of the former.
+            var intervals          = fit.Select(result => {
+
+                                         var measured  = (result.NTP!.Offset - result.NTP.OffsetCorrection).TotalSeconds;
+                                         var distance  =  result.NTP.RootDistanceSeconds;
+
+                                         return (Result: result, From: measured - distance, To: measured + distance);
+
+                                     }).ToArray();
+
+            // Along all their ends, and those that begin at a time before those that end at it:
+            // where most of them are, from the first such place to the last.
+            var ends               = intervals.Select(interval => (At: interval.From, Begins: true)).
+                                               Concat(intervals.Select(interval => (At: interval.To, Begins: false))).
+                                               OrderBy(end => end.At).
+                                               ThenBy (end => !end.Begins).
+                                               ToArray();
+
+            var open               = 0;
+            var most               = 0;
+            var from               = 0.0;
+            var to                 = 0.0;
+
+            for (var i = 0; i < ends.Length; i++)
+            {
+
+                if (!ends[i].Begins)
+                {
+                    open--;
+                    continue;
+                }
+
+                if (++open < most)
+                    continue;
+
+                if (open > most)
+                {
+                    most  = open;
+                    from  = ends[i].At;
+                }
+
+                to = ends[i + 1].At;
+
+            }
+
+            // As a rule that is one place, at which all who agree can be right. It is more than one
+            // where two that are precise contradict each other by little, and others that are less
+            // so can be right with either: who has all of it in his interval, or his interval in
+            // it, agrees. An error is then no larger than what those others admit of themselves.
+            // Who has only one end of it is of one opinion and not of the other, which is how a
+            // server between two that contradict each other makes no majority of either.
+            var agreeing           = intervals.Where (interval => (interval.From <= from && interval.To >= to) ||
+                                                                  (interval.From >= from && interval.To <= to)).
+                                               Select(interval => interval.Result).
+                                               ToArray();
+
+            var agree              = Math.Min(most, agreeing.Length);
+
+            if (agree * 2 <= fit.Length ||
+                agree     <  Required)
+                return Verdict(TimeSyncOutcome.ServersDisagree, most);
+
+            setAside.AddRange(fit.Except(agreeing));
+
+            // Their median, and not beyond where all of them can be right: one that is far away,
+            // and says so, agrees with the others and shall not move the time for that.
+            return Verdict(TimeSyncOutcome.Usable,
+                           agreeing.Length,
+                           TimeSpan.FromSeconds(
+                               Math.Clamp(
+                                   Median([ .. agreeing.Select(result => result.NTP!.Offset) ]).TotalSeconds,
+                                   from,
+                                   to
+                               )
+                           ));
 
         }
 
@@ -377,13 +550,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// wrote them.
         /// </remarks>
         public override String ToString()
+        {
 
-            => Outcome switch {
-                   TimeSyncOutcome.Usable           => String.Create(CultureInfo.InvariantCulture, $"{Offset!.Value.TotalMilliseconds:+0.0;-0.0} ms from {Answered} server(s), spread {Spread!.Value.TotalMilliseconds:0.0} ms{(DeviationExceeded ? $" - beyond the agreed deviation, {Agreeing} agree" : "")}"),
+            var without = SetAside.Count > 0
+                              ? $", without {String.Join(", ", SetAside.Select(result => result.ServerHostname.Trimmed))}"
+                              : "";
+
+            return Outcome switch {
+                   TimeSyncOutcome.Usable           => String.Create(CultureInfo.InvariantCulture, $"{Offset!.Value.TotalMilliseconds:+0.0;-0.0} ms from {Answered} server(s), spread {Spread!.Value.TotalMilliseconds:0.0} ms{(DeviationExceeded ? $" - beyond the agreed deviation, {Agreeing} agree" : "")}{without}"),
+                   TimeSyncOutcome.ServersDisagree
+                       when Agreement == TimeSourceAgreement.WithinRootDistance
+                                                    => String.Create(CultureInfo.InvariantCulture, $"{Answered} server(s) answered and disagree: spread {Spread!.Value.TotalMilliseconds:0.0} ms, {Agreeing} can be right at once"),
                    TimeSyncOutcome.ServersDisagree  => String.Create(CultureInfo.InvariantCulture, $"{Answered} server(s) answered and disagree: spread {Spread!.Value.TotalMilliseconds:0.0} ms, {Agreeing} within the agreed deviation"),
                    TimeSyncOutcome.TooFewServers    => $"only {Answered} of {Required} server(s) answered",
                    _                                => "no server answered"
                };
+
+        }
 
         #endregion
 

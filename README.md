@@ -55,6 +55,35 @@ Console.WriteLine(ntp.Diagnostics.StopwatchRoundTripTime);
 Console.WriteLine(ntp.Diagnostics.CookiePoolDiagnostics?.AvailableCookieCount);
 ```
 
+### Several servers, of which one lies
+
+NTS says who speaks, not that it is true. A `TimeSourceGroup` asks several servers and says what the
+time is by those that agree, or that there is none:
+
+```csharp
+var group   = new TimeSourceGroup(
+                  "public",
+                  [
+                      new NTSServerEndpoint(DomainName.Parse("ptbtime1.ptb.de")),
+                      new NTSServerEndpoint(DomainName.Parse("time.cloudflare.com")),
+                      new NTSServerEndpoint(DomainName.Parse("nts.netnod.se"))
+                  ],
+                  MinServers:  2,
+                  Agreement:   TimeSourceAgreement.WithinRootDistance
+              );
+
+var verdict = await group.Measure(new MeasurementEngine(new MonitoringConfig()), new DNSClient());
+
+Console.WriteLine(verdict);            // "-127.2 ms from 3 server(s), spread 1.7 ms"
+Console.WriteLine(verdict.Offset);     // null where they disagree
+Console.WriteLine(verdict.SetAside);   // the servers not believed
+```
+
+`WithinRootDistance` is the selection of RFC 5905 § 11.2.1: servers that cannot all be right within
+the error each admits contradict each other, and the majority decides. The default,
+`WithinMaxDeviation`, lets answers agree within `MaxDeviation`, a minute, and does not notice a lie
+below that.
+
 ### Name resolution
 
 The key exchange host, and an NTP server the key exchange names by name, are
