@@ -43,9 +43,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         TooFewServers,
 
         /// <summary>
-        /// Enough servers answered, and they do not agree: no majority of them lies
-        /// within the group's MaxDeviation of one another - or, where the group asks
-        /// for that, can be right at once -, or that majority is
+        /// Enough servers answered, and they do not agree: no majority of them can be
+        /// right at once - or, where the group asks for that, lies within its
+        /// MaxDeviation of one another -, or that majority is
         /// smaller than the number the group insists on. There is no time here -
         /// only several, and nothing to choose between them by.
         /// </summary>
@@ -102,11 +102,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// at all as long as it is outnumbered. That is the entire reason for
         /// asking several servers.
         ///
-        /// Where the answers lie further apart than MaxDeviation, it is the median
-        /// of those that agree, and there is one only if they are the majority.
-        ///
-        /// Where they have to agree within their root distance it is that as well, and
-        /// no further than where all of them can be right.
+        /// It is the median of those that agree, and there is one only if they are the
+        /// majority. Where they have to agree within their root distance it is no
+        /// further than where all of them can be right.
         /// </remarks>
         public TimeSpan?                            Offset             { get; }
 
@@ -125,18 +123,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <see cref="Agreeing"/> answers it: a majority that agrees outvotes the
         /// rest, and the round is usable with this flag set. Without such a
         /// majority the outcome is <see cref="TimeSyncOutcome.ServersDisagree"/>.
-        /// This is the "Agreement" rule of section 3.2.3 of the white paper. It
-        /// used to ask for the spread to be recorded only: the median of two
-        /// servers ninety seconds apart is a time neither of them gave, and
-        /// "usable" was the wrong word for it.
+        ///
+        /// Nor does this flag say that they agree where it is not set: by the
+        /// "Agreement" rule of section 3.2.3 of the white paper servers that are
+        /// seconds apart disagree, where each claims to be right to milliseconds.
         /// </remarks>
         public Boolean                              DeviationExceeded  { get; }
 
         /// <summary>
         /// How many of the answers agree: the size of the largest set of them that
-        /// lie within MaxDeviation of one another. All of them, where the spread
-        /// stayed below it. Under <see cref="TimeSourceAgreement.WithinRootDistance"/>
-        /// the size of the largest set that can be right at once.
+        /// can be right at once. Under <see cref="TimeSourceAgreement.WithinMaxDeviation"/>
+        /// that of the largest set within MaxDeviation of one another, which is all of
+        /// them where the spread stayed below it.
         /// </summary>
         public Int32                                Agreeing           { get; }
 
@@ -269,7 +267,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
 
         #endregion
 
-        #region (static) From(Results, MinServers, MaxDeviation, Agreement = WithinMaxDeviation)
+        #region (static) From(Results, MinServers, MaxDeviation, Agreement = WithinRootDistance)
 
         /// <summary>
         /// Decide what a round of measurements amounts to.
@@ -277,11 +275,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <param name="Results">The measurements of one round.</param>
         /// <param name="MinServers">How many trustworthy answers the group insists on.</param>
         /// <param name="MaxDeviation">The gap at which the spread must be written down.</param>
-        /// <param name="Agreement">When the answers count as agreeing (default: within MaxDeviation, as the white paper has it).</param>
+        /// <param name="Agreement">When the answers count as agreeing (default: where they can all be right at once, as the white paper has it).</param>
         public static TimeSyncVerdict From(IReadOnlyList<NTSMeasurementResult>  Results,
                                            Byte                                 MinServers,
                                            TimeSpan                             MaxDeviation,
-                                           TimeSourceAgreement                  Agreement   = TimeSourceAgreement.WithinMaxDeviation)
+                                           TimeSourceAgreement                  Agreement   = TimeSourceAgreement.WithinRootDistance)
         {
 
             var required  = Math.Max((Int32) MinServers, 1);
@@ -562,7 +560,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
                        when Agreement == TimeSourceAgreement.WithinRootDistance
                                                     => String.Create(CultureInfo.InvariantCulture, $"{Answered} server(s) answered and disagree: spread {Spread!.Value.TotalMilliseconds:0.0} ms, {Agreeing} can be right at once"),
                    TimeSyncOutcome.ServersDisagree  => String.Create(CultureInfo.InvariantCulture, $"{Answered} server(s) answered and disagree: spread {Spread!.Value.TotalMilliseconds:0.0} ms, {Agreeing} within the agreed deviation"),
-                   TimeSyncOutcome.TooFewServers    => $"only {Answered} of {Required} server(s) answered",
+                   TimeSyncOutcome.TooFewServers    => $"only {Answered} of {Required} server(s) answered{(SetAside.Count > 0 ? $" to within {MaxRootDistance:0} s" : "")}{without}",
+                   _ when SetAside.Count > 0        => $"no server answered to within {MaxRootDistance:0} s{without}",
                    _                                => "no server answered"
                };
 

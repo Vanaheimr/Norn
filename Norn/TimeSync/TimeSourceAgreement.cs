@@ -25,18 +25,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
     {
 
         /// <summary>
-        /// Where they lie within the group's MaxDeviation of one another: the "Agreement" rule of
-        /// section 3.2.3 of the Secure Time Synchronization white paper.
-        /// </summary>
-        /// <remarks>
-        /// A server that is wrong by less than MaxDeviation, a minute by default, is not noticed.
-        /// It does not move the time as long as it is outnumbered. Where it is not - two servers,
-        /// or two against two - the time is in the middle between the truth and the lie.
-        /// </remarks>
-        WithinMaxDeviation,
-
-        /// <summary>
-        /// Where they can all be right at once: the selection of RFC 5905 § 11.2.1.
+        /// Where they can all be right at once: the "Agreement" rule of section 3.2.3 of the
+        /// Secure Time Synchronization white paper, which is the selection of RFC 5905 § 11.2.1.
+        /// The default.
         /// </summary>
         /// <remarks>
         /// Every answer comes with how wrong it can be, its root distance, and so names an
@@ -46,9 +37,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         ///
         /// This notices a lie as soon as it is larger than the error the servers admit: some ten
         /// milliseconds over the Internet, and not a minute. It is as strict with a server that is
-        /// honest and claims to be better than it is, for example one that smears a leap second.
+        /// honest and claims to be better than it is, for example one that smears a leap second:
+        /// such servers do not belong into one group with those that do not smear. A server
+        /// that may be wrong by a second or more is not counted.
         /// </remarks>
-        WithinRootDistance
+        WithinRootDistance,
+
+        /// <summary>
+        /// Where they lie within the group's MaxDeviation of one another, whatever they say of
+        /// their own error: the rule of earlier versions of the white paper, for servers whose
+        /// root distance cannot be relied on. Not for a legal group.
+        /// </summary>
+        /// <remarks>
+        /// A server that is wrong by less than MaxDeviation, a minute by default, is not noticed.
+        /// It does not move the time as long as it is outnumbered. Where it is not - two servers,
+        /// or two against two - the time is in the middle between the truth and the lie.
+        /// </remarks>
+        WithinMaxDeviation
 
     }
 

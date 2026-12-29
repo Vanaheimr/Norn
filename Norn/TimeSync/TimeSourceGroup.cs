@@ -89,20 +89,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
 
         /// <summary>
         /// The gap between answers at which the disagreement must be written
-        /// into the secure metrological log book - and beyond which answers no
-        /// longer count as agreeing: a round has a time only if a majority of
-        /// them lies within it.
+        /// into the secure metrological log book. Whether there is a time it
+        /// decides only under <see cref="TimeSourceAgreement.WithinMaxDeviation"/>:
+        /// then answers further apart do not agree.
         /// </summary>
         public TimeSpan                        MaxDeviation  { get; }
 
         /// <summary>
-        /// When the answers count as agreeing: within <see cref="MaxDeviation"/>, or where
-        /// they can all be right at once.
+        /// When the answers count as agreeing: where they can all be right at once, or
+        /// within <see cref="MaxDeviation"/>.
         /// </summary>
         /// <remarks>
-        /// The latter needs servers that say honestly how good they are, and finds one that is
-        /// wrong by seconds where the former waits for a minute. MaxDeviation then only says
-        /// from where on the disagreement is written down.
+        /// The former needs servers that say honestly how good they are, and finds one that is
+        /// wrong by seconds where the latter waits for a minute.
         /// </remarks>
         public TimeSourceAgreement             Agreement     { get; }
 
@@ -116,13 +115,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.TimeSync
         /// <param name="Name">What this group is for, e.g. "legal" or "local".</param>
         /// <param name="Sources">Its servers.</param>
         /// <param name="MinServers">How many must answer for the group to have a time (default: 1, which believes a single server - see <see cref="MinServers"/>).</param>
-        /// <param name="MaxDeviation">The gap at which their disagreement is recorded, and within which a majority must agree (default: 60 seconds).</param>
-        /// <param name="Agreement">When the answers count as agreeing (default: within MaxDeviation, as the white paper has it).</param>
+        /// <param name="MaxDeviation">The gap at which their disagreement is recorded (default: 60 seconds).</param>
+        /// <param name="Agreement">When the answers count as agreeing (default: where they can all be right at once, as the white paper has it).</param>
         public TimeSourceGroup(String                          Name,
                                IEnumerable<NTSServerEndpoint>  Sources,
                                Byte?                           MinServers     = null,
                                TimeSpan?                       MaxDeviation   = null,
-                               TimeSourceAgreement             Agreement      = TimeSourceAgreement.WithinMaxDeviation)
+                               TimeSourceAgreement             Agreement      = TimeSourceAgreement.WithinRootDistance)
         {
 
             this.Name          = Name;

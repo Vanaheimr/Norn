@@ -55,7 +55,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                    NTP      = new NTPMeasurementResult {
                                   Success                 = Succeeded,
                                   NTSAuthenticationValid  = Authenticated,
-                                  Offset                  = TimeSpan.FromMilliseconds(OffsetMilliseconds)
+                                  Offset                  = TimeSpan.FromMilliseconds(OffsetMilliseconds),
+                                  Precision               = -20
                               },
                    SignedResponse  = Signed
 
@@ -94,7 +95,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var verdict = TimeSyncVerdict.From(
                               [ Answer("a", 10), Answer("b", 12), Answer("c", 5000) ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -118,7 +120,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var verdict = TimeSyncVerdict.From(
                               [ Answer("a", 10), Answer("b", 20), Answer("c", 30), Answer("d", 400) ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.That(verdict.Offset?.TotalMilliseconds,  Is.EqualTo(25),  "the two in the middle are 20 and 30");
@@ -232,7 +235,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var verdict = TimeSyncVerdict.From(
                               [ Answer("a", 0), Answer("b", 90_000) ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -265,7 +269,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var verdict = TimeSyncVerdict.From(
                               [ Answer("a", 10), Answer("liar", 90_000), Answer("b", 12), Answer("c", 14) ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -297,7 +302,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var verdict = TimeSyncVerdict.From(
                               [ .. Offsets.Select((offset, i) => Answer($"s{i}", offset)) ],
                               MinServers:    MinServers,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -425,7 +431,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                                   Answer("honest2", 60_100.0)
                               ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -452,7 +459,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                                   Answer("c", 60_000.0)
                               ],
                               MinServers:    2,
-                              MaxDeviation:  oneMinute
+                              MaxDeviation:  oneMinute,
+                              Agreement:     TimeSourceAgreement.WithinMaxDeviation
                           );
 
             Assert.Multiple(() =>
@@ -488,7 +496,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                };
 
         private static TimeSyncVerdict Strict(Byte MinServers, params NTSMeasurementResult[] Answers)
-            => TimeSyncVerdict.From(Answers, MinServers, oneMinute, TimeSourceAgreement.WithinRootDistance);
+            => TimeSyncVerdict.From(Answers, MinServers, oneMinute);
 
         private static String[] Names(IEnumerable<NTSMeasurementResult> Results)
             => [ .. Results.Select(result => result.ServerHostname.Trimmed).Order() ];
@@ -507,14 +515,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             var b     = Within("b",      16, 20);
             var liar  = Within("liar", 50_000, 20);
 
-            var paper = TimeSyncVerdict.From([ a, liar ], 2, oneMinute);
+            var loose = TimeSyncVerdict.From([ a, liar ], 2, oneMinute, TimeSourceAgreement.WithinMaxDeviation);
             var two   = Strict(2, a, liar);
             var three = Strict(2, a, liar, b);
 
             Assert.Multiple(() => {
 
-                Assert.That(paper.Outcome,                      Is.EqualTo(TimeSyncOutcome.Usable), "the rule of the white paper, and the default");
-                Assert.That(paper.Offset?.TotalMilliseconds,    Is.EqualTo(25_005));
+                Assert.That(loose.Outcome,                      Is.EqualTo(TimeSyncOutcome.Usable), "what the white paper asked for once");
+                Assert.That(loose.Offset?.TotalMilliseconds,    Is.EqualTo(25_005));
 
                 Assert.That(two.Outcome,                        Is.EqualTo(TimeSyncOutcome.ServersDisagree));
                 Assert.That(two.Offset,                         Is.Null);
@@ -529,6 +537,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
                 Assert.That(three.ToString(),                   Does.EndWith("without liar"));
 
             });
+
+        }
+
+        /// <summary>
+        /// Who does not ask for a rule gets this one, from a group as from a verdict.
+        /// </summary>
+        [Test]
+        public void ItIsTheDefault()
+        {
+
+            Assert.That(TimeSyncVerdict.From([], 1, oneMinute).Agreement,   Is.EqualTo(TimeSourceAgreement.WithinRootDistance));
+            Assert.That(new TimeSourceGroup("legal", []).Agreement,         Is.EqualTo(TimeSourceAgreement.WithinRootDistance));
+            Assert.That(default(TimeSourceAgreement),                       Is.EqualTo(TimeSourceAgreement.WithinRootDistance));
 
         }
 
@@ -620,6 +641,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
             Assert.That(verdict.Outcome,           Is.EqualTo(TimeSyncOutcome.TooFewServers));
             Assert.That(verdict.Answered,          Is.EqualTo(1));
             Assert.That(Names(verdict.SetAside),   Is.EqualTo(new[] { "vague" }));
+            Assert.That(verdict.ToString(),        Is.EqualTo("only 1 of 2 server(s) answered to within 1 s, without vague"));
+
+            // It did answer, and a log that says nobody did sends somebody looking for a broken line.
+            Assert.That(Strict(1, vague).ToString(),               Is.EqualTo("no server answered to within 1 s, without vague"));
+            Assert.That(Strict(1, Silence("silent")).ToString(),   Is.EqualTo("no server answered"));
 
             // An NTPv5 server may leave its root dispersion open, which is no number at all.
             var open     = new NTSMeasurementResult(DomainName.Parse("open"), Guid.Empty) {
@@ -659,13 +685,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.TimeSync
         }
 
         /// <summary>
-        /// The rule of the white paper names whom it outvoted, too.
+        /// The other rule names whom it outvoted, too.
         /// </summary>
         [Test]
         public void WhoIsOutvotedIsNamedByEitherRule()
         {
 
-            var verdict = TimeSyncVerdict.From([ Answer("a", 0), Answer("liar", 90_000), Answer("b", 10) ], 2, oneMinute);
+            var verdict = TimeSyncVerdict.From([ Answer("a", 0), Answer("liar", 90_000), Answer("b", 10) ], 2, oneMinute, TimeSourceAgreement.WithinMaxDeviation);
 
             Assert.That(verdict.IsUsable,          Is.True);
             Assert.That(Names(verdict.SetAside),   Is.EqualTo(new[] { "liar" }));

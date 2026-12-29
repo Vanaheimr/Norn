@@ -68,8 +68,7 @@ var group   = new TimeSourceGroup(
                       new NTSServerEndpoint(DomainName.Parse("time.cloudflare.com")),
                       new NTSServerEndpoint(DomainName.Parse("nts.netnod.se"))
                   ],
-                  MinServers:  2,
-                  Agreement:   TimeSourceAgreement.WithinRootDistance
+                  MinServers:  2
               );
 
 var verdict = await group.Measure(new MeasurementEngine(new MonitoringConfig()), new DNSClient());
@@ -79,10 +78,11 @@ Console.WriteLine(verdict.Offset);     // null where they disagree
 Console.WriteLine(verdict.SetAside);   // the servers not believed
 ```
 
-`WithinRootDistance` is the selection of RFC 5905 § 11.2.1: servers that cannot all be right within
-the error each admits contradict each other, and the majority decides. The default,
-`WithinMaxDeviation`, lets answers agree within `MaxDeviation`, a minute, and does not notice a lie
-below that.
+The selection is that of RFC 5905 § 11.2.1: servers that cannot all be right within the error each
+admits, its root distance, contradict each other, and the majority decides. A server that may be wrong
+by a second or more is not counted, and servers that smear leap seconds do not belong into one group
+with those that do not. `Agreement: TimeSourceAgreement.WithinMaxDeviation` lets answers agree within
+`MaxDeviation` instead, a minute, and does not notice a lie below that.
 
 ### Name resolution
 
