@@ -154,6 +154,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                            values => values.GetValueOrDefault("norn.ntp.server.requests.refused invalid") == 1 &&
                                                      values.GetValueOrDefault("norn.ntp.server.responses udp_or_ssh")     == 2 &&
                                                      values.ContainsKey      ("norn.ntp.server.response.duration")             &&
+                                                     values.GetValueOrDefault("norn.ntske.server.responses")          == 1 &&
                                                      values.ContainsKey      ("norn.ntske.server.duration"));
 
             var all  = String.Join(", ", seen.Where(value => value.Value != 0).Select(value => $"{value.Key}: {value.Value}"));
