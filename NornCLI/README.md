@@ -10,10 +10,11 @@ It implements nothing of its own. Each command is a short program against the li
 API, and everything they print was already available to anyone writing C#.
 
 ```
-norn query <host>         Measure the clock offset against one server.
-norn group <host> [...]   Ask several servers together and judge consensus (TimeSourceGroup).
-norn ke    <host>         Run the RFC 8915 key exchange (TLS or SSH) and report what was negotiated.
-norn serve                Run an NTS-KE, NTP and optional NTP-over-TLS server.
+norn query     <host>     Measure the clock offset against one server.
+norn group     <host> ... Ask several servers together and judge consensus (TimeSourceGroup).
+norn ke        <host>     Run the RFC 8915 key exchange (TLS or SSH) and report what was negotiated.
+norn roughtime [host]     Query RFC 10049 Roughtime servers (chaining, malfeasance proofs, PQC/Ed448).
+norn serve                Run an NTS-KE, NTP, optional NTP-over-TLS and Roughtime server.
 ```
 
 Every command prints its own help with `norn <command> --help`, and `--help` is read before the
@@ -89,6 +90,7 @@ NTS over TLS + UDP is the default. Other transports and protocol modes are selec
 | `--ipv4`, `--ipv6` | Force an address family (default: prefer IPv6) |
 | `--insecure` | Do not validate the TLS certificate or SSH host key |
 | `--ssh-port`, `--ssh-user`, `--ssh-key`, `--ssh-key-passphrase`, `--ssh-password`, `--ssh-host-key` | SSH connection and host-key pinning options (with `--ssh` or `--ke-ssh`) |
+| `--bootstrap-roughtime <file>` | Bootstrap rough time from an RFC 10049 server list JSON before NTS-KE |
 | `--json` | Emit one JSON object instead of text |
 
 ## norn group
@@ -134,6 +136,34 @@ and the question is where.
 | `--public-keys` | Also ask for the public keys used for signed responses |
 | `--json` | Emit one JSON object instead of text |
 
+## norn roughtime
+
+Query one RFC 10049 Roughtime server, chain several from an `application/roughtime-server+json`
+list (producing an `application/roughtime-malfeasance+json` report if any server contradicts
+causality), or independently verify a saved malfeasance report.
+
+```bash
+norn roughtime --list-suites
+norn roughtime roughtime.example.com --public-key <base64> --suite ed448
+norn roughtime --servers servers.json --malfeasance-out report.json
+norn roughtime --verify-malfeasance report.json
+```
+
+| Option | |
+|---|---|
+| `--public-key <base64>` | Server long-term public key (required for single-server query) |
+| `--suite <name>` | Signature suite: `ed25519` (default), `ed448`, `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `ed25519+ml-dsa-65`, `ed448+ml-dsa-87`, `slh-dsa-sha2-128s` |
+| `--port <n>` | Roughtime port (default 5319) |
+| `--tcp`, `--udp` | Force transport (default: TCP for PQC suites, UDP otherwise) |
+| `--servers <file>` | RFC 10049 § 8.3 server list JSON for multi-server chaining |
+| `--min-servers <n>` | Minimum agreeing servers for `--servers` |
+| `--no-repeat` | Query each server once instead of repeating twice (§ 8.2) |
+| `--malfeasance-out <file>` | Write `application/roughtime-malfeasance+json` when causality fails |
+| `--verify-malfeasance <file>` | Independently verify a saved malfeasance report JSON file |
+| `--list-suites` | List supported signature suites and version IDs |
+| `--timeout <s>` | Timeout per request (default 5) |
+| `--json` | Emit one JSON object instead of text |
+
 ## norn serve
 
 An NTS-KE, NTP and optional NTP-over-TLS server, until interrupted. Ports 123 and 4460 need
@@ -148,6 +178,8 @@ norn serve --port 12123 --ke-port 14460 --tls-port 14443 --ntpv5
 | `--port <n>` | NTP port to listen on (default 123) |
 | `--ke-port <n>` | NTS-KE port to listen on (default 4460) |
 | `--tls-port <n>` | Also serve NTP over TLS (BSI TR-03109-5) on this TCP port |
+| `--roughtime-port <n>` | Also serve RFC 10049 Roughtime (UDP + TCP) on this port |
+| `--roughtime-suites <list>` | Comma-separated Roughtime suites (default: `ed25519`) |
 | `--ntpv5` | Also answer NTPv5 (`draft-ietf-ntp-ntpv5-10`) |
 | `--no-plain` | Refuse plain NTP on UDP; answer authenticated NTS only |
 | `--listen <address>` | Address to bind (default 0.0.0.0; use `::` for both families) |

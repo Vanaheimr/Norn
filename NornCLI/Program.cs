@@ -72,7 +72,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
               query <host>         Measure the clock offset against one server.
               group <host> [...]   Ask several servers together and judge consensus (TimeSourceGroup).
               ke <host>            Run the RFC 8915 key exchange (TLS or SSH) and report what was negotiated.
-              serve                Run an NTS-KE, NTP and optional NTP-over-TLS server.
+              roughtime            Query RFC 10049 Roughtime servers (Ed25519, Ed448, ML-DSA, hybrids, SLH-DSA).
+              serve                Run an NTS-KE, NTP, optional NTP-over-TLS and optional Roughtime server.
 
             Options:
               --help, -h           This text, or a command's own with 'norn <command> --help'.
@@ -139,11 +140,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
                 }
 
                 var usage = command switch {
-                                "query"  => QueryCommand.Usage,
-                                "group"  => GroupCommand.Usage,
-                                "ke"     => KeyExchangeCommand.Usage,
-                                "serve"  => ServeCommand.Usage,
-                                _        => null
+                                "query"      => QueryCommand.Usage,
+                                "group"      => GroupCommand.Usage,
+                                "ke"         => KeyExchangeCommand.Usage,
+                                "roughtime"  => RoughtimeCommand.Usage,
+                                "serve"      => ServeCommand.Usage,
+                                _            => null
                             };
 
                 if (usage is null)
@@ -161,10 +163,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
                 }
 
                 var valued     = command switch {
-                                     "query"  => QueryCommand.ValuedOptions,
-                                     "group"  => GroupCommand.ValuedOptions,
-                                     "ke"     => KeyExchangeCommand.ValuedOptions,
-                                     _        => ServeCommand.ValuedOptions
+                                     "query"      => QueryCommand.ValuedOptions,
+                                     "group"      => GroupCommand.ValuedOptions,
+                                     "ke"         => KeyExchangeCommand.ValuedOptions,
+                                     "roughtime"  => RoughtimeCommand.ValuedOptions,
+                                     _            => ServeCommand.ValuedOptions
                                  };
 
                 var parsed     = new CommandLine(remainder, valued);
@@ -174,10 +177,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
                 parsed.Flag("--json");
 
                 return command switch {
-                           "query"  => await QueryCommand.      Run(parsed, output, CancellationToken),
-                           "group"  => await GroupCommand.      Run(parsed, output, CancellationToken),
-                           "ke"     => await KeyExchangeCommand.Run(parsed, output, CancellationToken),
-                           _        => await ServeCommand.      Run(parsed, output, CancellationToken)
+                           "query"      => await QueryCommand.      Run(parsed, output, CancellationToken),
+                           "group"      => await GroupCommand.      Run(parsed, output, CancellationToken),
+                           "ke"         => await KeyExchangeCommand.Run(parsed, output, CancellationToken),
+                           "roughtime"  => await RoughtimeCommand.  Run(parsed, output, CancellationToken),
+                           _            => await ServeCommand.      Run(parsed, output, CancellationToken)
                        };
 
             }

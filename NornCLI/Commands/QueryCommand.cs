@@ -25,6 +25,7 @@ using org.GraphDefined.Vanaheimr.Norn.NTP;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTPOverTLS;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 #endregion
 
@@ -70,6 +71,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
               --ssh-key-passphrase <pw>   Passphrase for an encrypted --ssh-key.
               --ssh-password <pw>         SSH password authentication.
               --ssh-host-key <fp>         Pinned SSH host key SHA-256 fingerprint (SHA256:...).
+              --bootstrap-roughtime <f>   Bootstrap rough time from an RFC 10049 server list JSON
+                                          file before NTS-KE (for cold-start clocks).
               --json                      Emit one JSON object instead of text.
 
             Exit codes:
@@ -81,7 +84,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
         public static IEnumerable<String> ValuedOptions
             => [ "--port", "--ke-port", "--count", "--interval", "--timeout",
-                 "--signing-key-id",
+                 "--signing-key-id", "--bootstrap-roughtime",
                  .. SshConnectionConfig.ValuedOptionNames ];
 
 
@@ -106,7 +109,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             var ntpPort      = Arguments.PortValue("--port");
             var kePort       = Arguments.PortValue("--ke-port");
             var signingKeyIdArg = Arguments.Value("--signing-key-id");
-            var count        = Arguments.CountValue("--count", 1);
+            var bootstrapFile   = Arguments.Value("--bootstrap-roughtime");
+            var count           = Arguments.CountValue("--count", 1);
             var interval     = Arguments.SecondsValue("--interval") ?? TimeSpan.FromSeconds(1);
             var timeout      = Arguments.SecondsValue("--timeout")  ?? TimeSpan.FromSeconds(5);
             var sshConfig    = SshConnectionConfig.Read(Arguments, overSsh || keOverSsh, insecure, Output);
@@ -180,6 +184,51 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             #region UDP (NTS over TLS, NTS-KE over SSH, or plain NTP)
 
+            #region Optional Roughtime cold-start bootstrap (RFC 10049 § 6)
+
+            RoughtimeTimeProvider? bootstrapClock = null;
+
+            if (bootstrapFile is not null)
+            {
+                String rtJson;
+                try
+                {
+                    rtJson = await File.ReadAllTextAsync(bootstrapFile, CancellationToken);
+                }
+                catch (Exception e)
+                {
+                    Output.Error($"--bootstrap-roughtime '{bootstrapFile}' could not be read: {e.Message}");
+                    return 1;
+                }
+
+                if (!RoughtimeServerEndpoint.TryParseServerList(rtJson, out var rtServers, out var rtListErr))
+                    throw new UsageException($"--bootstrap-roughtime: {rtListErr}");
+
+                var bootstrap = await RoughtimeBootstrap.EstablishAsync(
+                                          rtServers,
+                                          Timeout:            timeout,
+                                          MinimumResponses:   Math.Min(2, rtServers.Count),
+                                          CancellationToken:  CancellationToken
+                                      );
+
+                if (!bootstrap.Success || bootstrap.TimeProvider is null)
+                {
+                    Output.Error($"Roughtime bootstrap failed: {bootstrap.ErrorMessage}");
+                    Output.Json(new JObject(
+                        new JProperty("host",     hostname.Trimmed),
+                        new JProperty("success",  false),
+                        new JProperty("stage",    "roughtime-bootstrap"),
+                        new JProperty("error",    bootstrap.ErrorMessage)
+                    ));
+                    return 1;
+                }
+
+                bootstrapClock = bootstrap.TimeProvider;
+                Output.Note($"norn: Roughtime bootstrap established {bootstrapClock.AnchorTime:u} (± {bootstrapClock.InitialUncertainty.TotalSeconds:0} s).");
+            }
+
+            #endregion
+
             await using var client = new NTSClient(
                                          hostname,
                                          NTSKE_Port:                  kePort,
@@ -192,7 +241,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                                                           ? (sender, certificate, chain, tlsClient, policyErrors)
                                                                                 => TLSValidationResult.Success()
                                                                           : null,
-                                         InterleavedMode:             interleaved
+                                         InterleavedMode:             interleaved,
+                                         TimeProvider:                bootstrapClock
                                      ) {
                                          NTPv5 = ntpv5 ? NTPv5Support.Draft : NTPv5Support.Disabled
                                      };

@@ -45,7 +45,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
     /// <see cref="ValidatingTlsAuthentication.ChainErrorsOf"/>.
     /// </remarks>
     public class NTSKE_TLSClient(RemoteTLSServerCertificateValidationHandler<NTSKE_TLSClient>?  RemoteCertificateValidator    = null,
-                                 DomainName?                                                    ExpectedHostname              = null)
+                                 DomainName?                                                    ExpectedHostname              = null,
+                                 TimeProvider?                                                  TimeProvider                  = null)
 
         : DefaultTlsClient(
               new BcTlsCrypto(
@@ -88,13 +89,22 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         public IPAddress?   ExpectedIPAddress  { get; }
 
         /// <summary>
+        /// Optional clock used as the X.509 certificate chain verification time (e.g., a
+        /// Roughtime-bootstrapped clock when the operating system RTC is unset). When <c>null</c>
+        /// or <see cref="System.TimeProvider.System"/>, the OS clock is used.
+        /// </summary>
+        public TimeProvider?  TimeProvider       { get; } = TimeProvider;
+
+        /// <summary>
         /// Create an NTS-KE TLS client connecting directly to a literal IP address.
         /// </summary>
         public NTSKE_TLSClient(RemoteTLSServerCertificateValidationHandler<NTSKE_TLSClient>?  RemoteCertificateValidator,
-                               IPAddress                                                      ExpectedIPAddress)
+                               IPAddress                                                      ExpectedIPAddress,
+                               TimeProvider?                                                  TimeProvider = null)
 
             : this(RemoteCertificateValidator,
-                   (DomainName?) null)
+                   (DomainName?) null,
+                   TimeProvider)
 
         {
             this.ExpectedIPAddress = ExpectedIPAddress;
@@ -408,6 +418,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 using var chain = new X509Chain {
                                       ChainPolicy = ChainPolicyFor(AskHere: remoteCertificateValidator is null)
                                   };
+
+                // When the caller injected a clock (for example a RoughtimeTimeProvider on a
+                // cold-start device whose OS clock is still at 1970-01-01), evaluate certificate
+                // NotBefore/NotAfter against that clock rather than the unset OS clock.
+                if (NTSKETLSClient.TimeProvider is { } verificationClock &&
+                    !ReferenceEquals(verificationClock, System.TimeProvider.System))
+                {
+                    chain.ChainPolicy.VerificationTime        = verificationClock.GetUtcNow().UtcDateTime;
+                    chain.ChainPolicy.VerificationTimeIgnored = false;
+                }
 
 
                 foreach (var cert in certificateChain.Skip(1))

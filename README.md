@@ -239,6 +239,38 @@ var overSSH = await client.QueryTimeOverSSH(channel);
 
 `SSHPort` is for the key exchange; NTP over SSH is on it only with `NTPOverSSH: true`.
 
+### Roughtime (RFC 10049) & NTS cold-start bootstrap
+
+`org.GraphDefined.Vanaheimr.Norn.Roughtime` implements [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049)
+(Roughtime) over UDP and TCP (port 5319), with multi-server causal chaining (§ 8.2),
+`application/roughtime-malfeasance+json` cryptographic proofs of lying servers (§ 8.4.1),
+`RoughtimeServer` with automatic online key rotation and Merkle-tree batch signing, and
+`RoughtimeBootstrap` / `RoughtimeTimeProvider` to bootstrap an unset system clock (e.g.
+`1970-01-01`) so NTS-KE can validate X.509 certificate validity windows (§ 6) before NTS/NTP
+takes over.
+
+Alongside RFC 10049 v1 (`ed25519`, version `0x00000001`), Norn's Roughtime implementation is
+crypto-agile via version-bound signature suites: `ed448` (`0xC04E0001`), `ml-dsa-44`
+(`0xC04E0011`), `ml-dsa-65` (`0xC04E0012`), `ml-dsa-87` (`0xC04E0013`), classical+PQC hybrids
+`ed25519+ml-dsa-65` (`0xC04E0021`) and `ed448+ml-dsa-87` (`0xC04E0022`), and
+`slh-dsa-sha2-128s` (`0xC04E0031`).
+
+```csharp
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
+
+var bootstrap = await RoughtimeBootstrap.EstablishAsync(roughtimeServers);
+if (!bootstrap.Success || bootstrap.TimeProvider is null)
+    throw new Exception(bootstrap.ErrorMessage);
+
+// NTS-KE validates X.509 NotBefore/NotAfter against the Roughtime-bootstrapped clock.
+await using var client = new NTSClient(
+    DomainName.Parse("time.example.org"),
+    TimeProvider: bootstrap.TimeProvider
+);
+```
+
 ## Command line
 
 For the times when there is nothing to embed the library in — checking a server, finding out why
@@ -249,7 +281,8 @@ the same API in a small tool:
 norn query time.cloudflare.com                          # how far off is this clock, according to that server
 norn group time.cloudflare.com ptbtime1.ptb.de nts.netnod.se  # consensus across several servers (TimeSourceGroup)
 norn ke    time.cloudflare.com                          # what the key exchange negotiated, and how long each leg took
-norn serve --port 12123                                 # an NTS-KE, NTP and optional NTP-over-TLS server (systemd-ready)
+norn roughtime --servers servers.json                   # RFC 10049 chained rough time (Ed25519, Ed448, ML-DSA, SLH-DSA)
+norn serve --port 12123 --roughtime-port 15319          # an NTS-KE, NTP, optional NTP-over-TLS and Roughtime server
 ```
 
 ## Interoperability
@@ -301,6 +334,7 @@ not what a server can carry.
 - [rfc7822 - Network Time Protocol Version 4 (NTPv4) Extension Fields](https://datatracker.ietf.org/doc/html/rfc7822)
 - [rfc8305 - Happy Eyeballs Version 2: Better Connectivity Using Concurrency](https://datatracker.ietf.org/doc/html/rfc8305) - the Resolution Delay of its section 3
 - [rfc8915 - Network Time Security for the Network Time Protocol](https://datatracker.ietf.org/doc/html/rfc8915)
+- [rfc10049 - Roughtime](https://www.rfc-editor.org/rfc/rfc10049) - rough authenticated time, chaining, malfeasance proofs and NTS cold-start bootstrap (with crypto-agile Ed448 / ML-DSA / SLH-DSA suites)
 - [draft-ietf-ntp-ntpv5-10 - Network Time Protocol Version 5](https://datatracker.ietf.org/doc/draft-ietf-ntp-ntpv5/) - how it differs from NTPv4, and what Norn implements of it: [Norn/NTPv5/README.md](Norn/NTPv5/README.md)
 
 

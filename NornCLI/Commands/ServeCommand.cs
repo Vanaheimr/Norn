@@ -28,6 +28,7 @@ using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 #endregion
 
@@ -48,8 +49,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             Options:
               --port <n>            NTP port to listen on (default: 123)
               --ke-port <n>         NTS-KE port to listen on (default: 4460)
-              --tls-port <n>        Also serve NTP over TLS (BSI TR-03109-5) on this TCP port.
-              --ntpv5               Also answer NTPv5 (draft-ietf-ntp-ntpv5-10) over UDP,
+              --tls-port <n>            Also serve NTP over TLS (BSI TR-03109-5) on this TCP port.
+              --roughtime-port <n>      Also serve RFC 10049 Roughtime (UDP + TCP) on this port.
+              --roughtime-suites <list> Comma-separated Roughtime suites (default: ed25519; e.g.
+                                        ed25519,ed448,ml-dsa-65,ed25519+ml-dsa-65).
+              --ntpv5                   Also answer NTPv5 (draft-ietf-ntp-ntpv5-10) over UDP,
                                     NTS-KE and NTP over TLS.
               --no-plain            Refuse plain NTP on UDP; answer authenticated NTS only.
               --listen <address>    Address to bind (default: 0.0.0.0; use :: for both families)
@@ -97,7 +101,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
 
         public static IEnumerable<String> ValuedOptions
-            => [ "--port", "--ke-port", "--tls-port", "--listen", "--cert", "--key",
+            => [ "--port", "--ke-port", "--tls-port", "--roughtime-port", "--roughtime-suites",
+                 "--listen", "--cert", "--key",
                  "--signing-key", "--signing-key-id", "--advertise", "--master-keys",
                  "--rate-limit", "--burst", "--allow", "--deny", "--stratum", "--refid" ];
 
@@ -127,6 +132,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             var ntpPort          = Arguments.PortValue("--port");
             var kePort           = Arguments.PortValue("--ke-port");
             var tlsPort          = Arguments.PortValue("--tls-port");
+            var roughtimePort    = Arguments.PortValue("--roughtime-port");
+            var roughtimeSuitesArg = Arguments.Value("--roughtime-suites");
             var listen           = Arguments.Value("--listen");
             var certificatePath  = Arguments.Value("--cert");
             var keyPath          = Arguments.Value("--key");
@@ -154,6 +161,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             if (signingKeyIdArg is not null && signingKeyPath is null)
                 throw new UsageException("--signing-key-id requires --signing-key.");
+
+            if (roughtimeSuitesArg is not null && roughtimePort is null)
+                throw new UsageException("--roughtime-suites requires --roughtime-port.");
+
+            var roughtimeSuites = new List<IRoughtimeSignatureSuite>();
+            if (roughtimePort is not null)
+            {
+                var names = (roughtimeSuitesArg ?? "ed25519").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (names.Length == 0)
+                    throw new UsageException("--roughtime-suites must name at least one suite.");
+
+                foreach (var name in names)
+                {
+                    if (!RoughtimeSuites.TryGetByPublicKeyType(name, out var s))
+                        throw new UsageException($"Unknown Roughtime suite '{name}'. Try 'norn roughtime --list-suites'.");
+                    if (!roughtimeSuites.Contains(s))
+                        roughtimeSuites.Add(s);
+                }
+            }
 
             UInt16 signingKeyId = 1;
 
@@ -316,9 +342,27 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
                          );
 
+            RoughtimeServer? roughtimeServer = null;
+
+            if (roughtimePort is not null)
+            {
+                var rtKeys = roughtimeSuites.Select(s => s.GenerateKeyPair()).ToArray();
+                roughtimeServer = new RoughtimeServer(
+                                      RootKeys:       rtKeys,
+                                      Port:           roughtimePort,
+                                      ListenAddress:  listenAddress?.ToString() is { Length: > 0 } ipText
+                                                          ? System.Net.IPAddress.Parse(ipText)
+                                                          : System.Net.IPAddress.Any
+                                  );
+            }
+
+            await using var ownedRoughtime = roughtimeServer;
+
             try
             {
                 await server.Start(CancellationToken);
+                if (roughtimeServer is not null)
+                    await roughtimeServer.StartAsync(CancellationToken);
             }
             catch (Exception e)
             {
@@ -337,6 +381,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                 Output.Line($"NTP over TLS listening on {Endpoints(server.InheritedNTPOverTLSSockets)}/tcp, handed over by systemd");
             else if (server.NTPOverTLSPort is not null)
                 Output.Line($"NTP over TLS listening on {server.ListenIPAddress}:{server.NTPOverTLSPort}/tcp");
+
+            if (roughtimeServer is not null)
+            {
+                Output.Line($"Roughtime listening on {server.ListenIPAddress}:{roughtimeServer.UdpPort}/udp+tcp");
+                foreach (var key in roughtimeServer.RootKeys)
+                    Output.Line($"  Roughtime key ({key.Suite.PublicKeyType}, 0x{key.Suite.VersionId:X8}): {key.PublicKeyBase64}");
+            }
 
             if (ntpv5)
                 Output.Line($"NTPv5: {NTPv5Draft.Identification}");
@@ -424,6 +475,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             Output.Line();
             Output.Line("Shutting down.");
+
+            if (roughtimeServer is not null)
+                await roughtimeServer.ShutdownAsync();
 
             await server.ShutdownAsync();
 

@@ -686,11 +686,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 {
 
                     var tlsClientProtocol  = new TlsClientProtocol(networkStream);
+                    var certClock          = ReferenceEquals(TimeProvider, System.TimeProvider.System)
+                                                 ? null
+                                                 : TimeProvider;
                     var ntsTlsClient       = HostIPAddress is { } expectedIP
                                                  ? new NTSKE_TLSClient(RemoteCertificateValidator,
-                                                                       expectedIP)
+                                                                       expectedIP,
+                                                                       certClock)
                                                  : new NTSKE_TLSClient(RemoteCertificateValidator,
-                                                                       Hostname);
+                                                                       Hostname,
+                                                                       certClock);
 
                     var tlsStopwatch       = Stopwatch.StartNew();
                     var tlsHandshakeTask   = Task.Run(

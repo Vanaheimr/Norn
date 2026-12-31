@@ -16,6 +16,7 @@ comments, documentation and commit messages.
 | The client | `Norn/NTSClient/` |
 | The server, its master keys and limits | `Norn/NTSServer/` |
 | NTP over TLS (BSI TR-03109-5) | `Norn/NTPOverTLS/` |
+| Roughtime (RFC 10049 + crypto-agile PQC/Ed448 suites) | `Norn/Roughtime/` |
 | Several servers judged together | `Norn/TimeSync/` |
 | Measuring and monitoring servers | `Norn/Monitoring/` |
 | The command line tool `norn` | `NornCLI/`, described in [NornCLI/README.md](NornCLI/README.md) |
