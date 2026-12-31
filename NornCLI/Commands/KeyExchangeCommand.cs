@@ -21,6 +21,7 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 #endregion
@@ -44,15 +45,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
         public const String Usage = """
             Usage: norn ke <host> [options]
 
-              Run the RFC 8915 key exchange and report what was negotiated.
+              Run the RFC 8915 key exchange (over TLS or SSH) and report what was negotiated.
 
             Options:
-              --ke-port <n>       NTS-KE port (default: 4460)
-              --timeout <s>       How long to wait (default: 10)
-              --ipv4, --ipv6      Force an address family (default: prefer IPv6)
-              --insecure          Do not validate the server's TLS certificate.
-              --public-keys       Also ask for the public keys used for signed responses.
-              --json              Emit one JSON object instead of text.
+              --ke-port <n>               NTS-KE TLS port (default: 4460)
+              --ntpv5                     Also offer NTPv5 (draft-ietf-ntp-ntpv5-10) before NTPv4.
+              --ssh                       Run NTS-KE over SSH (ntske/1@open.charging.cloud) instead of TLS.
+              --ssh-port <n>              SSH port (default: 22; requires --ssh)
+              --ssh-user <name>           SSH user name (default: current user; requires --ssh)
+              --ssh-key <file>            SSH private key file (OpenSSH or PEM; requires --ssh)
+              --ssh-key-passphrase <pw>   Passphrase for an encrypted --ssh-key.
+              --ssh-password <pw>         SSH password authentication (requires --ssh)
+              --ssh-host-key <fp>         Pinned SSH host key SHA-256 fingerprint (SHA256:...; requires --ssh)
+              --timeout <s>               How long to wait (default: 10)
+              --ipv4, --ipv6              Force an address family (default: prefer IPv6)
+              --insecure                  Do not validate the TLS certificate or SSH host key.
+              --public-keys               Also ask for the public keys used for signed responses.
+              --json                      Emit one JSON object instead of text.
 
             Exit codes:
               0  the key exchange completed
@@ -62,7 +71,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
 
         public static IEnumerable<String> ValuedOptions
-            => [ "--ke-port", "--timeout" ];
+            => [ "--ke-port", "--timeout", .. SshConnectionConfig.ValuedOptionNames ];
 
 
         public static async Task<Int32> Run(CommandLine        Arguments,
@@ -72,10 +81,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             var insecure    = Arguments.Flag("--insecure");
             var publicKeys  = Arguments.Flag("--public-keys");
+            var ntpv5       = Arguments.Flag("--ntpv5");
+            var overSsh     = Arguments.Flag("--ssh");
             var ipv4        = Arguments.Flag("--ipv4");
             var ipv6        = Arguments.Flag("--ipv6");
             var kePort      = Arguments.PortValue("--ke-port");
             var timeout     = Arguments.SecondsValue("--timeout") ?? TimeSpan.FromSeconds(10);
+            var sshConfig   = SshConnectionConfig.Read(Arguments, overSsh, insecure, Output);
 
             Arguments.ThrowOnUnknownOptions();
 
@@ -85,10 +97,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             if (ipv4 && ipv6)
                 throw new UsageException("--ipv4 and --ipv6 contradict each other.");
 
+            if (overSsh && kePort is not null)
+                throw new UsageException("--ke-port applies to TLS; use --ssh-port with --ssh.");
+
             if (!DomainName.TryParse(Arguments.Positionals[0], out var hostname, out var hostnameError))
                 throw new UsageException($"'{Arguments.Positionals[0]}' is not a host name: {hostnameError}");
 
-            if (insecure)
+            if (insecure && !overSsh)
                 Output.Note("norn: --insecure: the certificate is not being checked, so this says " +
                             "nothing about who answered.");
 
@@ -104,26 +119,99 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                                                                           ? (sender, certificate, chain, tlsClient, policyErrors)
                                                                                 => TLSValidationResult.Success()
                                                                           : null
-                                     );
+                                     ) {
+                                         NTPv5 = ntpv5 ? NTPv5Support.Draft : NTPv5Support.Disabled
+                                     };
 
-            using var result       = await client.GetNTSKERecords(
-                                               RequestNTSPublicKeys:  publicKeys,
-                                               CancellationToken:     CancellationToken
-                                           );
+            NTSKEResult? result = null;
+            String?      sshHostKeyFingerprint = null;
+
+            if (overSsh)
+            {
+
+                try
+                {
+
+                    var (sshClient, fingerprint) = await sshConfig!.ConnectAsync(
+                                                       hostname.Trimmed,
+                                                       timeout,
+                                                       ipv4,
+                                                       CancellationToken
+                                                   );
+
+                    sshHostKeyFingerprint = fingerprint;
+
+                    await using (sshClient)
+                    {
+                        result = await client.GetNTSKERecordsOverSSH(
+                                           sshClient,
+                                           RequestNTSPublicKeys:  publicKeys,
+                                           Timeout:               timeout,
+                                           CancellationToken:     CancellationToken
+                                       );
+                    }
+
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception e)
+                {
+
+                    Output.Error($"the SSH connection to {hostname.Trimmed} failed: {e.Message}");
+                    Output.Json(new JObject(
+                        new JProperty("host",       hostname.Trimmed),
+                        new JProperty("transport",  "ssh"),
+                        new JProperty("success",    false),
+                        new JProperty("error",      e.Message),
+                        new JProperty("category",   "SSH")
+                    ));
+
+                    return 1;
+
+                }
+
+            }
+            else
+            {
+                result = await client.GetNTSKERecords(
+                                   RequestNTSPublicKeys:  publicKeys,
+                                   CancellationToken:     CancellationToken
+                               );
+            }
+
+            using var ownedResult = result;
 
             // The client reports an interruption as a failed result rather than throwing:
             // Ctrl-C is no answer from the server, and exits as an interruption.
             CancellationToken.ThrowIfCancellationRequested();
 
             var json     = new JObject(
-                               new JProperty("host",     hostname.Trimmed),
-                               new JProperty("success",  result.Success)
+                               new JProperty("host",       hostname.Trimmed),
+                               new JProperty("transport",  overSsh ? "ssh" : "tls"),
+                               new JProperty("success",    result.Success)
                            );
 
-            Output.Line($"NTS-KE with {hostname.Trimmed}");
+            Output.Line($"NTS-KE{(overSsh ? " over SSH" : "")} with {hostname.Trimmed}");
             Output.Line();
 
             #region What the connection was
+
+            if (overSsh)
+            {
+
+                Output.Field("Transport",     $"SSH ({hostname.Trimmed}:{sshConfig!.Port})");
+                Output.Field("SSH user",      sshConfig.Username.ToString());
+                Output.Field("SSH host key",  sshHostKeyFingerprint);
+
+                json.Add(new JProperty("ssh", new JObject(
+                    new JProperty("port",     (Int32) sshConfig.Port.ToUInt16()),
+                    new JProperty("user",     sshConfig.Username.ToString()),
+                    new JProperty("hostKey",  sshHostKeyFingerprint)
+                )));
+
+            }
 
             var tls = result.TLSInfo;
 
@@ -213,9 +301,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             #region What was agreed
 
-            var response = result.Response;
+            var response      = result.Response;
+            var nextProtocols = response.NextProtocols.Select(FormatProtocol).ToArray();
 
             Output.Line();
+            Output.Field("Next protocol",  nextProtocols.Length > 0 ? String.Join(", ", nextProtocols) : null);
+            Output.Field("AEAD",           response.AEADAlgorithm.AsText());
             Output.Field("Cookies",        response.Cookies.Count().ToString());
             Output.Field("Cookie size",    response.Cookies.Any()
                                                ? $"{response.Cookies.First().Length} octets"
@@ -242,6 +333,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             foreach (var record in response.NTSKERecords)
                 Output.Line($"    {(record.IsCritical ? "critical " : "         ")}{record.Type,-30} {record.Length,4} octets");
 
+            json.Add(new JProperty("nextProtocols",    new JArray(response.NextProtocols.Select(protocol => (Int32) protocol))));
+            json.Add(new JProperty("aead",             response.AEADAlgorithm.AsText()));
             json.Add(new JProperty("cookies",          response.Cookies.Count()));
             json.Add(new JProperty("cookieOctets",     response.Cookies.FirstOrDefault()?.Length));
             json.Add(new JProperty("ntpv4Servers",     new JArray(response.NTPv4ServerNames)));
@@ -262,6 +355,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             return 0;
 
         }
+
+
+        private static String FormatProtocol(UInt16 Protocol)
+
+            => Protocol switch {
+                   0                                => "NTPv4 (0x0000)",
+                   NTPv5Draft.NTSNextProtocolId     => $"NTPv5 (0x{Protocol:X4})",
+                   _                                => $"0x{Protocol:X4}"
+               };
 
     }
 

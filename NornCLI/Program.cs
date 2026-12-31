@@ -33,8 +33,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
     /// <para>
     /// Norn was a library and nothing else, which meant that using it at all — to check a
     /// server, to see why a key exchange fails, to stand one up for an afternoon — required
-    /// writing a C# project first. Everything the three commands here do was already
-    /// implemented; none of it was reachable without a compiler.
+    /// writing a C# project first. Everything the commands here do was already implemented;
+    /// none of it was reachable without a compiler.
     /// </para>
     /// <para>
     /// Three rules hold throughout. Exit codes distinguish "it did not work" from "you typed it
@@ -69,13 +69,14 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
             Usage: norn <command> [options]
 
             Commands:
-              query <host>     Measure the clock offset against an NTS or plain NTP server.
-              ke <host>        Run the RFC 8915 key exchange and report what was negotiated.
-              serve            Run an NTS-KE and NTP server.
+              query <host>         Measure the clock offset against one server.
+              group <host> [...]   Ask several servers together and judge consensus (TimeSourceGroup).
+              ke <host>            Run the RFC 8915 key exchange (TLS or SSH) and report what was negotiated.
+              serve                Run an NTS-KE, NTP and optional NTP-over-TLS server.
 
             Options:
-              --help, -h       This text, or a command's own with 'norn <command> --help'.
-              --version        Print the version and exit.
+              --help, -h           This text, or a command's own with 'norn <command> --help'.
+              --version            Print the version and exit.
 
             Exit codes:
               0  success
@@ -139,6 +140,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
 
                 var usage = command switch {
                                 "query"  => QueryCommand.Usage,
+                                "group"  => GroupCommand.Usage,
                                 "ke"     => KeyExchangeCommand.Usage,
                                 "serve"  => ServeCommand.Usage,
                                 _        => null
@@ -160,6 +162,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
 
                 var valued     = command switch {
                                      "query"  => QueryCommand.ValuedOptions,
+                                     "group"  => GroupCommand.ValuedOptions,
                                      "ke"     => KeyExchangeCommand.ValuedOptions,
                                      _        => ServeCommand.ValuedOptions
                                  };
@@ -172,6 +175,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI
 
                 return command switch {
                            "query"  => await QueryCommand.      Run(parsed, output, CancellationToken),
+                           "group"  => await GroupCommand.      Run(parsed, output, CancellationToken),
                            "ke"     => await KeyExchangeCommand.Run(parsed, output, CancellationToken),
                            _        => await ServeCommand.      Run(parsed, output, CancellationToken)
                        };

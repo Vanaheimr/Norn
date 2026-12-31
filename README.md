@@ -246,9 +246,10 @@ a key exchange fails, standing one up for an afternoon — **[NornCLI](NornCLI/R
 the same API in a small tool:
 
 ```bash
-norn query time.cloudflare.com     # how far off is this clock, according to that server
-norn ke    time.cloudflare.com     # what the key exchange negotiated, and how long each leg took
-norn serve --port 12123            # an NTS-KE and NTP server, until interrupted
+norn query time.cloudflare.com                          # how far off is this clock, according to that server
+norn group time.cloudflare.com ptbtime1.ptb.de nts.netnod.se  # consensus across several servers (TimeSourceGroup)
+norn ke    time.cloudflare.com                          # what the key exchange negotiated, and how long each leg took
+norn serve --port 12123                                 # an NTS-KE, NTP and optional NTP-over-TLS server (systemd-ready)
 ```
 
 ## Interoperability

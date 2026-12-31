@@ -26,6 +26,7 @@ using Org.BouncyCastle.X509;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 #endregion
@@ -45,38 +46,48 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
               Run an NTS-KE and NTP server until interrupted.
 
             Options:
-              --port <n>          NTP port to listen on (default: 123)
-              --ke-port <n>       NTS-KE port to listen on (default: 4460)
-              --listen <address>  Address to bind (default: 0.0.0.0; use :: for both families)
-              --cert <file>       TLS certificate, PEM. Without one a fresh self-signed
-                                  certificate is generated per connection, which no client
-                                  can be told to trust in advance.
-              --key <file>        The certificate's private key, PEM. Required with --cert.
-              --advertise <host>  Host name to put in the NTPv4 Server Negotiation record,
-                                  for clients that reach this server under another name.
-              --master-keys <f>   Where to persist the cookie master keys (default: none, so
-                                  every restart invalidates every cookie in the field).
-              --rate-limit <s>    Average seconds between answers per client address. Without
-                                  this the server answers everything it can.
-              --burst <n>         Requests one address may fire back to back (default: 8).
-              --deny <networks>   Networks not to answer at all, separated by commas: an
-                                  address, a network such as 10.0.0.0/8, or 'all'.
-                                  Without --deny every address is answered.
-              --allow <networks>  Networks to answer inside the denied ones; the most
-                                  specific network decides. To serve only your own:
-                                  --deny all --allow 10.0.0.0/8,2001:db8::/32
-              --no-interleaved    Refuse the RFC 9769 interleaved mode.
-              --auth-interleaved  Offer the interleaved mode only to authenticated clients.
-              --stratum <n>       Stratum to report (default: 1).
-              --refid <text>      Reference identifier to report (default: LOCL).
-              --quiet             Do not print per-request logging.
+              --port <n>            NTP port to listen on (default: 123)
+              --ke-port <n>         NTS-KE port to listen on (default: 4460)
+              --tls-port <n>        Also serve NTP over TLS (BSI TR-03109-5) on this TCP port.
+              --ntpv5               Also answer NTPv5 (draft-ietf-ntp-ntpv5-10) over UDP,
+                                    NTS-KE and NTP over TLS.
+              --no-plain            Refuse plain NTP on UDP; answer authenticated NTS only.
+              --listen <address>    Address to bind (default: 0.0.0.0; use :: for both families)
+              --cert <file>         TLS certificate, PEM. Without one a fresh self-signed
+                                    certificate is generated per connection, which no client
+                                    can be told to trust in advance.
+              --key <file>          The certificate's private key, PEM. Required with --cert.
+              --signing-key <file>  ECDSA private key (P-256, P-384 or P-521, PEM) for signed
+                                    responses (Secure Time Sync § 2.3).
+              --signing-key-id <n>  Numeric key id for --signing-key (default: 1).
+              --advertise <host>    Host name to put in the NTPv4 Server Negotiation record,
+                                    for clients that reach this server under another name.
+              --master-keys <f>     Where to persist the cookie master keys (default: none, so
+                                    every restart invalidates every cookie in the field).
+              --rate-limit <s>      Average seconds between answers per client address. Without
+                                    this the server answers everything it can.
+              --burst <n>           Requests one address may fire back to back (default: 8).
+              --deny <networks>     Networks not to answer at all, separated by commas: an
+                                    address, a network such as 10.0.0.0/8, or 'all'.
+                                    Without --deny every address is answered.
+              --allow <networks>    Networks to answer inside the denied ones; the most
+                                    specific network decides. To serve only your own:
+                                    --deny all --allow 10.0.0.0/8,2001:db8::/32
+              --no-interleaved      Refuse the RFC 9769 interleaved mode.
+              --auth-interleaved    Offer the interleaved mode only to authenticated clients.
+              --stratum <n>         Stratum to report (default: 1).
+              --refid <text>        Reference identifier to report (default: LOCL).
+              --quiet               Do not print per-request logging.
 
             Under systemd:
               Started by a .socket unit, it answers on the sockets the unit hands over
               (LISTEN_FDS) instead of binding --port and --ke-port. A socket named with
               FileDescriptorName=ntp, nts-ke or ntp-over-tls goes where its name says, the
               last serving NTP over TLS (BSI TR-03109-5); one without a name of its own goes
-              by its kind, UDP to NTP and TCP to NTS-KE. SIGTERM shuts it down as Ctrl-C does.
+              by its kind, UDP to NTP and TCP to NTS-KE.
+              When NOTIFY_SOCKET is set (Type=notify), it sends READY=1 and STATUS=... once
+              listening, keeps STATUS=... up to date, pings WATCHDOG=1 when WatchdogSec= is
+              configured, and sends STOPPING=1 on shutdown. SIGTERM shuts it down as Ctrl-C does.
 
             Exit codes:
               0  the server ran and was shut down cleanly
@@ -86,9 +97,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
 
         public static IEnumerable<String> ValuedOptions
-            => [ "--port", "--ke-port", "--listen", "--cert", "--key", "--advertise",
-                 "--master-keys", "--rate-limit", "--burst", "--allow", "--deny",
-                 "--stratum", "--refid" ];
+            => [ "--port", "--ke-port", "--tls-port", "--listen", "--cert", "--key",
+                 "--signing-key", "--signing-key-id", "--advertise", "--master-keys",
+                 "--rate-limit", "--burst", "--allow", "--deny", "--stratum", "--refid" ];
 
 
         /// <summary>
@@ -98,10 +109,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
         /// <param name="Output">Where to say what it does.</param>
         /// <param name="CancellationToken">Stops the server.</param>
         /// <param name="SocketsHandedOver">Where the sockets systemd handed over come from (default: <see cref="SystemdSockets.FromEnvironment"/>).</param>
+        /// <param name="Notify">Where systemd's <c>sd_notify</c> notifier comes from (default: <see cref="SystemdNotify.FromEnvironment"/>).</param>
         public static async Task<Int32> Run(CommandLine                 Arguments,
                                             Output                      Output,
                                             CancellationToken           CancellationToken,
-                                            Func<SystemdSockets?>?      SocketsHandedOver   = null)
+                                            Func<SystemdSockets?>?      SocketsHandedOver   = null,
+                                            Func<SystemdNotify?>?       Notify              = null)
         {
 
             #region Read the command line
@@ -109,11 +122,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             var quiet            = Arguments.Flag("--quiet");
             var noInterleaved    = Arguments.Flag("--no-interleaved");
             var authInterleaved  = Arguments.Flag("--auth-interleaved");
+            var ntpv5            = Arguments.Flag("--ntpv5");
+            var noPlain          = Arguments.Flag("--no-plain");
             var ntpPort          = Arguments.PortValue("--port");
             var kePort           = Arguments.PortValue("--ke-port");
+            var tlsPort          = Arguments.PortValue("--tls-port");
             var listen           = Arguments.Value("--listen");
             var certificatePath  = Arguments.Value("--cert");
             var keyPath          = Arguments.Value("--key");
+            var signingKeyPath   = Arguments.Value("--signing-key");
+            var signingKeyIdArg  = Arguments.Value("--signing-key-id");
             var advertise        = Arguments.Value("--advertise");
             var masterKeys       = Arguments.Value("--master-keys");
             var rateLimit        = Arguments.SecondsValue("--rate-limit");
@@ -133,6 +151,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             if (certificatePath is not null != (keyPath is not null))
                 throw new UsageException("--cert and --key go together; neither works without the other.");
+
+            if (signingKeyIdArg is not null && signingKeyPath is null)
+                throw new UsageException("--signing-key-id requires --signing-key.");
+
+            UInt16 signingKeyId = 1;
+
+            if (signingKeyIdArg is not null &&
+                (!UInt16.TryParse(signingKeyIdArg, out signingKeyId) || signingKeyId == 0))
+            {
+                throw new UsageException($"--signing-key-id must be between 1 and 65535, but was '{signingKeyIdArg}'.");
+            }
 
             if (stratum is < 1 or > 15)
                 throw new UsageException($"--stratum must be between 1 and 15, but was {stratum}.");
@@ -168,7 +197,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             #endregion
 
-            #region Take the sockets systemd handed over, if it did
+            #region Take the sockets and notify channel systemd handed over, if it did
 
             SystemdSockets? systemd;
 
@@ -184,7 +213,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                 return 1;
             }
 
-            using var handedOver = systemd;
+            using var handedOver    = systemd;
+            using var systemdNotify = Notify is not null
+                                          ? Notify()
+                                          : SystemdNotify.FromEnvironment();
 
             if (systemd?.SSH is not null)
             {
@@ -194,7 +226,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             #endregion
 
-            #region Load the certificate, if one was named
+            #region Load the certificate and signing key, if named
 
             X509Certificate?               certificate       = null;
             IReadOnlyList<X509Certificate> certificateChain  = [];
@@ -221,13 +253,32 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                             "for every connection. Usable for a first look; no client can be " +
                             "told to trust it in advance.");
 
+            KeyPair? signingKeyPair = null;
+
+            if (signingKeyPath is not null)
+            {
+                try
+                {
+                    signingKeyPair = ReadSigningKeyPair(signingKeyPath, signingKeyId);
+                }
+                catch (Exception e)
+                {
+                    Output.Error($"the signing key could not be loaded: {e.Message}");
+                    return 1;
+                }
+            }
+
             #endregion
 
             await using var server = new NTSServer(
 
                              NTSKEPort:            kePort,
                              NTSPort:              ntpPort,
+                             NTPOverTLSPort:       tlsPort,
+                             KeyPair:              signingKeyPair,
                              ListenIPAddress:      listenAddress,
+                             PlainNTP:             !noPlain,
+                             NTPv5:                ntpv5 ? NTPv5Support.Draft : NTPv5Support.Disabled,
 
                              // Null unless asked for. The default writes rotating cookie master
                              // keys into masterKeys.json in whatever directory the tool happened
@@ -280,10 +331,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                             : $"NTS-KE  listening on {server.ListenIPAddress}:{server.TCPPort}/tcp");
             Output.Line(server.InheritedNTPSockets.Count > 0
                             ? $"NTP     listening on {Endpoints(server.InheritedNTPSockets)}/udp, handed over by systemd"
-                            : $"NTP     listening on {server.ListenIPAddress}:{server.UDPPort}/udp");
+                            : $"NTP     listening on {server.ListenIPAddress}:{server.UDPPort}/udp{(noPlain ? " (NTS only)" : "")}");
 
             if (server.InheritedNTPOverTLSSockets.Count > 0)
                 Output.Line($"NTP over TLS listening on {Endpoints(server.InheritedNTPOverTLSSockets)}/tcp, handed over by systemd");
+            else if (server.NTPOverTLSPort is not null)
+                Output.Line($"NTP over TLS listening on {server.ListenIPAddress}:{server.NTPOverTLSPort}/tcp");
+
+            if (ntpv5)
+                Output.Line($"NTPv5: {NTPv5Draft.Identification}");
+
+            if (signingKeyPair is not null)
+                Output.Line($"Signed responses: key {signingKeyPair.Id} ({signingKeyPair.EllipticCurve}, {signingKeyPair.SignatureAlgorithm})");
+
             Output.Line($"Stratum {server.Stratum}, reference {server.ReferenceIdentifier.ToString(server.Stratum)}, " +
                         $"precision 2^{NTSServerPrecision(server)} s");
             Output.Line($"Interleaved mode: {server.InterleavedMode}");
@@ -294,6 +354,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             Output.Line();
             Output.Line("Ctrl-C to stop.");
             Output.Line();
+
+            systemdNotify?.Ready(StartupStatus(server));
 
             #region Run until interrupted
 
@@ -326,13 +388,18 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             catch (PlatformNotSupportedException)
             { }
 
+            using var watchdogCts = new CancellationTokenSource();
+            var watchdogTask      = systemdNotify is not null
+                                        ? systemdNotify.RunWatchdogAsync(watchdogCts.Token)
+                                        : Task.CompletedTask;
+
             try
             {
 
-                if (!quiet)
+                if (!quiet || systemdNotify is not null)
                 {
 
-                    var reporting = ReportMetrics(server, Output, stopping.Task);
+                    var reporting = ReportMetrics(server, quiet ? null : Output, systemdNotify, stopping.Task);
 
                     await stopping.Task.ConfigureAwait(false);
                     await reporting.ConfigureAwait(false);
@@ -345,11 +412,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             }
             finally
             {
+                watchdogCts.Cancel();
+                await watchdogTask.ConfigureAwait(false);
                 Console.CancelKeyPress -= OnCancel;
                 onTerminate?.Dispose();
             }
 
             #endregion
+
+            systemdNotify?.Stopping("Shutting down");
 
             Output.Line();
             Output.Line("Shutting down.");
@@ -363,7 +434,26 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
         }
 
 
-        #region (private static) PortOf(Sockets) / Endpoints(Sockets)
+        #region (private static) StartupStatus / PortOf / Endpoints
+
+        private static String StartupStatus(NTSServer Server)
+        {
+
+            var ke   = Server.InheritedNTSKESockets.Count > 0
+                           ? Endpoints(Server.InheritedNTSKESockets)
+                           : $"{Server.ListenIPAddress}:{Server.TCPPort}";
+            var ntp  = Server.InheritedNTPSockets.Count > 0
+                           ? Endpoints(Server.InheritedNTPSockets)
+                           : $"{Server.ListenIPAddress}:{Server.UDPPort}";
+            var tls  = Server.InheritedNTPOverTLSSockets.Count > 0
+                           ? $", NTP-over-TLS {Endpoints(Server.InheritedNTPOverTLSSockets)}/tcp"
+                           : Server.NTPOverTLSPort is not null
+                                 ? $", NTP-over-TLS {Server.ListenIPAddress}:{Server.NTPOverTLSPort}/tcp"
+                                 : "";
+
+            return $"Serving NTS-KE {ke}/tcp, NTP {ntp}/udp{tls}";
+
+        }
 
         /// <summary>
         /// The port of the first of the given sockets, or null for none.
@@ -380,20 +470,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
         #endregion
 
-        #region (private) ReportMetrics(Server, Output, Stopping)
+        #region (private) ReportMetrics(Server, Output, Notify, Stopping)
 
         /// <summary>
-        /// Print the counters whenever they change, so that a server left running says what it
-        /// is doing without being asked.
+        /// Print the counters (and update systemd <c>STATUS=</c>) whenever they change, so that a
+        /// server left running says what it is doing without being asked.
         /// </summary>
         /// <remarks>
         /// On a change rather than on a timer: a quiet server should print nothing at all rather
         /// than a line a second saying so, and a busy one should not print a line per request
         /// either. What an operator wants to see is that the numbers are moving.
         /// </remarks>
-        private static async Task ReportMetrics(NTSServer  Server,
-                                                Output     Output,
-                                                Task       Stopping)
+        private static async Task ReportMetrics(NTSServer       Server,
+                                                Output?         Output,
+                                                SystemdNotify?  Notify,
+                                                Task            Stopping)
         {
 
             var previous = Server.Metrics.ToString();
@@ -407,7 +498,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
                 if (current != previous)
                 {
-                    Output.Line($"  {current}");
+                    Output?.Line($"  {current}");
+                    Notify?.Status(current);
                     previous = current;
                 }
 
@@ -417,7 +509,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
         #endregion
 
-        #region (private) ReadCertificateChain / ReadPrivateKey / NTSServerPrecision
+        #region (private) ReadCertificateChain / ReadPrivateKey / ReadSigningKeyPair / NTSServerPrecision
 
         private static (X509Certificate Leaf, IReadOnlyList<X509Certificate> Intermediates) ReadCertificateChain(String Path)
         {
@@ -463,6 +555,37 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                       };
 
             return key;
+
+        }
+
+
+        private static KeyPair ReadSigningKeyPair(String Path, UInt16 KeyId)
+        {
+
+            var privateKey = ReadPrivateKey(Path);
+
+            if (privateKey is not ECPrivateKeyParameters ecPrivate)
+                throw new InvalidDataException($"'{Path}' holds a {privateKey.GetType().Name}; signed responses require an ECDSA key (P-256, P-384 or P-521).");
+
+            var domain = ecPrivate.Parameters;
+            var bits   = domain.N.BitLength;
+
+            var (curveName, algorithm) = bits switch {
+                                             <= 256 => ("secp256r1", "SHA-256withECDSA"),
+                                             <= 384 => ("secp384r1", "SHA-384withECDSA"),
+                                             _      => ("secp521r1", "SHA-512withECDSA")
+                                         };
+
+            var publicPoint = domain.G.Multiply(ecPrivate.D).Normalize();
+            var ecPublic    = new ECPublicKeyParameters(publicPoint, domain);
+
+            return new KeyPair(
+                       KeyId,
+                       KeyPair.SerializePrivateKey(ecPrivate),
+                       KeyPair.SerializePublicKey (ecPublic),
+                       EllipticCurve:       curveName,
+                       SignatureAlgorithm:  algorithm
+                   );
 
         }
 
