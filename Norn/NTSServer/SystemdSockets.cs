@@ -99,6 +99,11 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         public const String  SSHName              = "ssh";
 
+        /// <summary>
+        /// The name of a socket (UDP or TCP) for RFC 10049 Roughtime: <c>FileDescriptorName=roughtime</c>.
+        /// </summary>
+        public const String  RoughtimeName        = "roughtime";
+
         private Int32 disposed;
 
         #endregion
@@ -130,6 +135,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
         /// </summary>
         public Socket?                       SSH          { get; }
 
+        /// <summary>
+        /// The UDP datagram sockets handed over for RFC 10049 Roughtime (<c>FileDescriptorName=roughtime</c>).
+        /// </summary>
+        public IReadOnlyList<Socket>         RoughtimeUDP { get; }
+
+        /// <summary>
+        /// The TCP stream sockets handed over for RFC 10049 Roughtime (<c>FileDescriptorName=roughtime</c>).
+        /// </summary>
+        public IReadOnlyList<Socket>         RoughtimeTCP { get; }
+
         #endregion
 
         #region Constructor(s)
@@ -138,13 +153,17 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                                IReadOnlyList<Socket>         NTP,
                                IReadOnlyList<Socket>         NTSKE,
                                IReadOnlyList<Socket>         NTPOverTLS,
-                               Socket?                       SSH)
+                               Socket?                       SSH,
+                               IReadOnlyList<Socket>         RoughtimeUDP,
+                               IReadOnlyList<Socket>         RoughtimeTCP)
         {
-            this.All         = All;
-            this.NTP         = NTP;
-            this.NTSKE       = NTSKE;
-            this.NTPOverTLS  = NTPOverTLS;
-            this.SSH         = SSH;
+            this.All           = All;
+            this.NTP           = NTP;
+            this.NTSKE         = NTSKE;
+            this.NTPOverTLS    = NTPOverTLS;
+            this.SSH           = SSH;
+            this.RoughtimeUDP  = RoughtimeUDP;
+            this.RoughtimeTCP  = RoughtimeTCP;
         }
 
         #endregion
@@ -245,7 +264,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
             {
                 if (!IsKnown(names[i]) && !IsDefault(names[i]))
                     throw new FormatException($"The socket of file descriptor {FirstFileDescriptor + i} is named '{names[i]}', which is none of " +
-                                              $"'{NTPName}', '{NTSKEName}', '{NTPOverTLSName}' and '{SSHName}'.");
+                                              $"'{NTPName}', '{NTSKEName}', '{NTPOverTLSName}', '{SSHName}' and '{RoughtimeName}'.");
             }
 
             if (names.Count(name => name == SSHName) > 1)
@@ -271,10 +290,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 throw;
             }
 
-            var ntp         = new List<Socket>();
-            var ntsKE       = new List<Socket>();
-            var ntpOverTLS  = new List<Socket>();
-            Socket? ssh     = null;
+            var ntp           = new List<Socket>();
+            var ntsKE         = new List<Socket>();
+            var ntpOverTLS    = new List<Socket>();
+            var roughtimeUDP  = new List<Socket>();
+            var roughtimeTCP  = new List<Socket>();
+            Socket? ssh       = null;
 
             foreach (var handed in all)
             {
@@ -285,6 +306,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                     case NTSKEName:       ntsKE.     Add(handed.Socket); break;
                     case NTPOverTLSName:  ntpOverTLS.Add(handed.Socket); break;
                     case SSHName:         ssh = handed.Socket;           break;
+                    case RoughtimeName:
+                        (handed.Socket.SocketType == SocketType.Dgram ? roughtimeUDP : roughtimeTCP).Add(handed.Socket);
+                        break;
 
                     // Without a name of its own: by its kind. A socket of another kind still
                     // goes somewhere, and the server refuses it there with a reason.
@@ -295,7 +319,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 }
             }
 
-            return new SystemdSockets(all, ntp, ntsKE, ntpOverTLS, ssh);
+            return new SystemdSockets(all, ntp, ntsKE, ntpOverTLS, ssh, roughtimeUDP, roughtimeTCP);
 
         }
 
@@ -306,7 +330,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
 
         private static Boolean IsKnown(String? Name)
 
-            => Name is NTPName or NTSKEName or NTPOverTLSName or SSHName;
+            => Name is NTPName or NTSKEName or NTPOverTLSName or SSHName or RoughtimeName;
 
         /// <summary>
         /// A name systemd gives a socket that was given none of its own: that of its unit, or

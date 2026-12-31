@@ -142,6 +142,11 @@ dotnet-counters monitor --process-id 1234 --counters Vanaheimr.Norn.NTS.Server,V
 | `norn.timesync.offset`, `norn.timesync.spread` | `norn.group` | seconds the clock is behind, seconds the servers are apart |
 | `norn.timesync.server.answers` | `norn.group`, `server.address`, `norn.result`: `agreed`, `set_aside`, `undecided`, `failed` | what was made of a server's answers |
 | `norn.timesync.server.offset`, `norn.timesync.server.root_distance` | `norn.group`, `server.address` | seconds, and how wrong they can be |
+| `norn.roughtime.server.requests` | `norn.transport`: `udp`, `tcp` | Roughtime requests received (`Vanaheimr.Norn.Roughtime.Server`) |
+| `norn.roughtime.server.responses` | | Roughtime signed responses sent |
+| `norn.roughtime.server.requests.refused` | `norn.reason`: `invalid`, `amplification` | Roughtime requests ignored or dropped for § 9.7 amplification protection |
+| `norn.roughtime.server.delegation_rotations` | | online delegation key rotations performed |
+| `norn.roughtime.server.response.duration` | `norn.transport`: `udp`, `tcp` | seconds from receiving a Roughtime request until its response was built |
 
 Those of a server carry its port as `server.port`. Worth an alarm: `norn.timesync.rounds` other than
 `usable`, and `set_aside` for a server of your own.

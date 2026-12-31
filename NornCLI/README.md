@@ -179,6 +179,7 @@ norn serve --port 12123 --ke-port 14460 --tls-port 14443 --ntpv5
 | `--ke-port <n>` | NTS-KE port to listen on (default 4460) |
 | `--tls-port <n>` | Also serve NTP over TLS (BSI TR-03109-5) on this TCP port |
 | `--roughtime-port <n>` | Also serve RFC 10049 Roughtime (UDP + TCP) on this port |
+| `--roughtime-keys <file>` | Load/persist long-term Roughtime root keys (JSON, `0600` on Unix) |
 | `--roughtime-suites <list>` | Comma-separated Roughtime suites (default: `ed25519`) |
 | `--ntpv5` | Also answer NTPv5 (`draft-ietf-ntp-ntpv5-10`) |
 | `--no-plain` | Refuse plain NTP on UDP; answer authenticated NTS only |
@@ -228,8 +229,9 @@ User=norn
 StateDirectory=norn
 ```
 
-A socket goes where `FileDescriptorName=` says (`ntp`, `nts-ke`, or `ntp-over-tls`), and one
-without a name of its own goes by its kind (UDP to NTP, TCP to NTS-KE).
+A socket goes where `FileDescriptorName=` says (`ntp`, `nts-ke`, `ntp-over-tls`, or `roughtime`
+for UDP and/or TCP Roughtime sockets), and one without a name of its own goes by its kind (UDP to
+NTP, TCP to NTS-KE).
 
 ## Scripting it
 

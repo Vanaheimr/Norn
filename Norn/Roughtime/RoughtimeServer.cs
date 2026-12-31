@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -35,7 +36,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                                                 Int64  TcpRequestsReceived,
                                                 Int64  ResponsesSent,
                                                 Int64  RequestsIgnored,
-                                                Int64  AmplificationRefused)
+                                                Int64  AmplificationRefused,
+                                                Int64  DelegationRotations = 0)
     {
 
         public override String ToString()
@@ -75,19 +77,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         private readonly Boolean                      enableUdp;
         private readonly Boolean                      enableTcp;
         private readonly UInt16                       configuredPort;
+        private readonly IReadOnlyList<Socket>        inheritedUdpSockets;
+        private readonly IReadOnlyList<Socket>        inheritedTcpSockets;
 
-        private Socket?                   udpSocket;
-        private Socket?                   tcpSocket;
-        private CancellationTokenSource?  cts;
-        private Task?                     udpLoop;
-        private Task?                     tcpLoop;
-        private Int32                     disposed;
+        private readonly List<Socket>                 ownedSockets = [];
+        private readonly List<Task>                   loopTasks    = [];
+        private RoughtimeServerMeter?                 meter;
+        private CancellationTokenSource?              cts;
+        private Int32                                 disposed;
 
         private Int64                     udpRequestsReceived;
         private Int64                     tcpRequestsReceived;
         private Int64                     responsesSent;
         private Int64                     requestsIgnored;
         private Int64                     amplificationRefused;
+        private Int64                     delegationRotations;
 
         #endregion
 
@@ -136,12 +140,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// </summary>
         public Double                           GreaseProbability  { get; }
 
+        /// <summary>
+        /// UDP sockets handed over by systemd (<c>FileDescriptorName=roughtime</c>), if any.
+        /// Owned by the caller; never disposed by this server.
+        /// </summary>
+        public IReadOnlyList<Socket>            InheritedUdpSockets  => inheritedUdpSockets;
+
+        /// <summary>
+        /// TCP sockets handed over by systemd (<c>FileDescriptorName=roughtime</c>), if any.
+        /// Owned by the caller; never disposed by this server.
+        /// </summary>
+        public IReadOnlyList<Socket>            InheritedTcpSockets  => inheritedTcpSockets;
+
         public RoughtimeServerMetrics           Metrics
             => new (Interlocked.Read(ref udpRequestsReceived),
                     Interlocked.Read(ref tcpRequestsReceived),
                     Interlocked.Read(ref responsesSent),
                     Interlocked.Read(ref requestsIgnored),
-                    Interlocked.Read(ref amplificationRefused));
+                    Interlocked.Read(ref amplificationRefused),
+                    Interlocked.Read(ref delegationRotations));
 
         #endregion
 
@@ -152,18 +169,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// signature suite). If <paramref name="RootKeys"/> is empty/null, generates a fresh
         /// RFC 10049 v1 Ed25519 root key pair.
         /// </summary>
-        public RoughtimeServer(IEnumerable<RoughtimeKeyPair>?  RootKeys            = null,
-                               IPPort?                         Port                = null,
-                               System.Net.IPAddress?           ListenAddress       = null,
-                               Boolean                         EnableUdp           = true,
-                               Boolean                         EnableTcp           = true,
-                               UInt32                          RadiusSeconds       = RoughtimeProtocol.DefaultRadiusSeconds,
-                               TimeSpan?                       DelegationLifetime  = null,
-                               TimeProvider?                   TimeProvider        = null,
-                               Double                          GreaseProbability   = 0.0)
+        public RoughtimeServer(IEnumerable<RoughtimeKeyPair>?  RootKeys             = null,
+                               IPPort?                         Port                 = null,
+                               System.Net.IPAddress?           ListenAddress        = null,
+                               Boolean                         EnableUdp            = true,
+                               Boolean                         EnableTcp            = true,
+                               UInt32                          RadiusSeconds        = RoughtimeProtocol.DefaultRadiusSeconds,
+                               TimeSpan?                       DelegationLifetime   = null,
+                               TimeProvider?                   TimeProvider         = null,
+                               Double                          GreaseProbability    = 0.0,
+                               IEnumerable<Socket>?            InheritedUdpSockets  = null,
+                               IEnumerable<Socket>?            InheritedTcpSockets  = null)
         {
 
-            if (!EnableUdp && !EnableTcp)
+            inheritedUdpSockets = InheritedUdpSockets?.ToArray() ?? [];
+            inheritedTcpSockets = InheritedTcpSockets?.ToArray() ?? [];
+
+            var hasInherited = inheritedUdpSockets.Count > 0 || inheritedTcpSockets.Count > 0;
+
+            if (!hasInherited && !EnableUdp && !EnableTcp)
                 throw new ArgumentException("At least one transport (UDP or TCP) must be enabled.");
 
             if (RadiusSeconds == 0)
@@ -213,35 +237,64 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             try
             {
 
-                if (enableUdp)
+                if (inheritedUdpSockets.Count > 0 || inheritedTcpSockets.Count > 0)
                 {
-                    udpSocket = new Socket(listenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                    if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
-                        udpSocket.DualMode = true;
-                    udpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
-                    UdpPort = IPPort.Parse((UInt16) ((IPEndPoint) udpSocket.LocalEndPoint!).Port);
-                    udpLoop = Task.Run(() => RunUdpLoopAsync(udpSocket, cts.Token));
+
+                    foreach (var sock in inheritedUdpSockets)
+                    {
+                        if (UdpPort is null && sock.LocalEndPoint is IPEndPoint ep)
+                            UdpPort = IPPort.Parse((UInt16) ep.Port);
+                        loopTasks.Add(Task.Run(() => RunUdpLoopAsync(sock, cts.Token)));
+                    }
+
+                    foreach (var sock in inheritedTcpSockets)
+                    {
+                        if (TcpPort is null && sock.LocalEndPoint is IPEndPoint ep)
+                            TcpPort = IPPort.Parse((UInt16) ep.Port);
+                        loopTasks.Add(Task.Run(() => RunTcpLoopAsync(sock, cts.Token)));
+                    }
+
+                }
+                else
+                {
+
+                    if (enableUdp)
+                    {
+                        var udpSocket = new Socket(listenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                        if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
+                            udpSocket.DualMode = true;
+                        udpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
+                        ownedSockets.Add(udpSocket);
+                        UdpPort = IPPort.Parse((UInt16) ((IPEndPoint) udpSocket.LocalEndPoint!).Port);
+                        loopTasks.Add(Task.Run(() => RunUdpLoopAsync(udpSocket, cts.Token)));
+                    }
+
+                    if (enableTcp)
+                    {
+                        var tcpSocket = new Socket(listenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                        if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
+                            tcpSocket.DualMode = true;
+                        tcpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
+                        tcpSocket.Listen(128);
+                        ownedSockets.Add(tcpSocket);
+                        TcpPort = IPPort.Parse((UInt16) ((IPEndPoint) tcpSocket.LocalEndPoint!).Port);
+                        loopTasks.Add(Task.Run(() => RunTcpLoopAsync(tcpSocket, cts.Token)));
+                    }
+
                 }
 
-                if (enableTcp)
-                {
-                    tcpSocket = new Socket(listenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                    if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
-                        tcpSocket.DualMode = true;
-                    tcpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
-                    tcpSocket.Listen(128);
-                    TcpPort = IPPort.Parse((UInt16) ((IPEndPoint) tcpSocket.LocalEndPoint!).Port);
-                    tcpLoop = Task.Run(() => RunTcpLoopAsync(tcpSocket, cts.Token));
-                }
+                meter = new RoughtimeServerMeter(this);
 
             }
             catch
             {
                 cts.Cancel();
-                udpSocket?.Dispose();
-                tcpSocket?.Dispose();
-                udpSocket = null;
-                tcpSocket = null;
+                foreach (var sock in ownedSockets)
+                    try { sock.Dispose(); } catch { }
+                ownedSockets.Clear();
+                loopTasks.Clear();
+                meter?.Dispose();
+                meter = null;
                 cts.Dispose();
                 cts = null;
                 throw;
@@ -259,18 +312,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 return;
 
             try { source.Cancel(); } catch { }
-            try { udpSocket?.Close(); udpSocket?.Dispose(); } catch { }
-            try { tcpSocket?.Close(); tcpSocket?.Dispose(); } catch { }
 
-            udpSocket = null;
-            tcpSocket = null;
+            foreach (var sock in ownedSockets)
+                try { sock.Close(); sock.Dispose(); } catch { }
+            ownedSockets.Clear();
 
-            if (udpLoop is not null)
-                try { await udpLoop.ConfigureAwait(false); } catch { }
+            foreach (var task in loopTasks)
+                try { await task.ConfigureAwait(false); } catch { }
+            loopTasks.Clear();
 
-            if (tcpLoop is not null)
-                try { await tcpLoop.ConfigureAwait(false); } catch { }
-
+            Interlocked.Exchange(ref meter, null)?.Dispose();
             source.Dispose();
 
         }
@@ -285,6 +336,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// </summary>
         public Byte[]? HandleRequestPacket(Byte[] RequestPacket, RoughtimeTransport Transport)
         {
+
+            var started = Stopwatch.GetTimestamp();
 
             if (!TryValidateRequest(RequestPacket, out var slot, out var nonce))
             {
@@ -303,6 +356,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             }
 
             Interlocked.Increment(ref responsesSent);
+            meter?.RecordResponseDuration(Stopwatch.GetElapsedTime(started), Transport);
             return response;
 
         }
@@ -467,6 +521,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 Slot.CertBytes           = certMsg.Encode();
                 Slot.DelegationNotBefore = notBefore;
                 Slot.DelegationNotAfter  = notAfter;
+                Interlocked.Increment(ref delegationRotations);
 
                 return (online, Slot.CertBytes);
 

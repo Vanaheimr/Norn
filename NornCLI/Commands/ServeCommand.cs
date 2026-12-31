@@ -51,6 +51,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
               --ke-port <n>         NTS-KE port to listen on (default: 4460)
               --tls-port <n>            Also serve NTP over TLS (BSI TR-03109-5) on this TCP port.
               --roughtime-port <n>      Also serve RFC 10049 Roughtime (UDP + TCP) on this port.
+              --roughtime-keys <file>   Where to load/persist Roughtime long-term root keys (JSON,
+                                        created on first start with 0600 permissions on Unix).
               --roughtime-suites <list> Comma-separated Roughtime suites (default: ed25519; e.g.
                                         ed25519,ed448,ml-dsa-65,ed25519+ml-dsa-65).
               --ntpv5                   Also answer NTPv5 (draft-ietf-ntp-ntpv5-10) over UDP,
@@ -86,9 +88,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             Under systemd:
               Started by a .socket unit, it answers on the sockets the unit hands over
               (LISTEN_FDS) instead of binding --port and --ke-port. A socket named with
-              FileDescriptorName=ntp, nts-ke or ntp-over-tls goes where its name says, the
-              last serving NTP over TLS (BSI TR-03109-5); one without a name of its own goes
-              by its kind, UDP to NTP and TCP to NTS-KE.
+              FileDescriptorName=ntp, nts-ke, ntp-over-tls or roughtime goes where its name
+              says (roughtime accepts UDP and/or TCP sockets); one without a name of its own
+              goes by its kind, UDP to NTP and TCP to NTS-KE.
               When NOTIFY_SOCKET is set (Type=notify), it sends READY=1 and STATUS=... once
               listening, keeps STATUS=... up to date, pings WATCHDOG=1 when WatchdogSec= is
               configured, and sends STOPPING=1 on shutdown. SIGTERM shuts it down as Ctrl-C does.
@@ -101,7 +103,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
 
         public static IEnumerable<String> ValuedOptions
-            => [ "--port", "--ke-port", "--tls-port", "--roughtime-port", "--roughtime-suites",
+            => [ "--port", "--ke-port", "--tls-port", "--roughtime-port", "--roughtime-keys", "--roughtime-suites",
                  "--listen", "--cert", "--key",
                  "--signing-key", "--signing-key-id", "--advertise", "--master-keys",
                  "--rate-limit", "--burst", "--allow", "--deny", "--stratum", "--refid" ];
@@ -131,8 +133,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             var noPlain          = Arguments.Flag("--no-plain");
             var ntpPort          = Arguments.PortValue("--port");
             var kePort           = Arguments.PortValue("--ke-port");
-            var tlsPort          = Arguments.PortValue("--tls-port");
-            var roughtimePort    = Arguments.PortValue("--roughtime-port");
+            var tlsPort            = Arguments.PortValue("--tls-port");
+            var roughtimePort      = Arguments.PortValue("--roughtime-port");
+            var roughtimeKeysPath  = Arguments.Value("--roughtime-keys");
             var roughtimeSuitesArg = Arguments.Value("--roughtime-suites");
             var listen           = Arguments.Value("--listen");
             var certificatePath  = Arguments.Value("--cert");
@@ -162,13 +165,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             if (signingKeyIdArg is not null && signingKeyPath is null)
                 throw new UsageException("--signing-key-id requires --signing-key.");
 
-            if (roughtimeSuitesArg is not null && roughtimePort is null)
-                throw new UsageException("--roughtime-suites requires --roughtime-port.");
-
             var roughtimeSuites = new List<IRoughtimeSignatureSuite>();
-            if (roughtimePort is not null)
+            if (roughtimeSuitesArg is not null)
             {
-                var names = (roughtimeSuitesArg ?? "ed25519").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var names = roughtimeSuitesArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (names.Length == 0)
                     throw new UsageException("--roughtime-suites must name at least one suite.");
 
@@ -179,6 +179,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                     if (!roughtimeSuites.Contains(s))
                         roughtimeSuites.Add(s);
                 }
+            }
+            else
+            {
+                roughtimeSuites.Add(RoughtimeSuites.Ed25519);
             }
 
             UInt16 signingKeyId = 1;
@@ -342,18 +346,46 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
                          );
 
-            RoughtimeServer? roughtimeServer = null;
+            RoughtimeServer? roughtimeServer        = null;
+            Boolean          roughtimeKeysCreated   = false;
+            var              hasInheritedRoughtime  = (systemd?.RoughtimeUDP.Count ?? 0) > 0 ||
+                                                      (systemd?.RoughtimeTCP.Count ?? 0) > 0;
 
-            if (roughtimePort is not null)
+            if (!hasInheritedRoughtime && roughtimePort is null && (roughtimeSuitesArg is not null || roughtimeKeysPath is not null))
+                throw new UsageException("--roughtime-keys and --roughtime-suites require --roughtime-port (or systemd sockets named 'roughtime').");
+
+            if (roughtimePort is not null || hasInheritedRoughtime)
             {
-                var rtKeys = roughtimeSuites.Select(s => s.GenerateKeyPair()).ToArray();
+
+                IReadOnlyList<RoughtimeKeyPair> rtKeys;
+
+                if (roughtimeKeysPath is not null)
+                {
+                    try
+                    {
+                        (rtKeys, roughtimeKeysCreated) = RoughtimeKeyStore.LoadOrCreate(roughtimeKeysPath, roughtimeSuites);
+                    }
+                    catch (Exception e)
+                    {
+                        Output.Error($"Roughtime key store '{roughtimeKeysPath}' could not be loaded: {e.Message}");
+                        return 1;
+                    }
+                }
+                else
+                {
+                    rtKeys = roughtimeSuites.Select(s => s.GenerateKeyPair()).ToArray();
+                }
+
                 roughtimeServer = new RoughtimeServer(
-                                      RootKeys:       rtKeys,
-                                      Port:           roughtimePort,
-                                      ListenAddress:  listenAddress?.ToString() is { Length: > 0 } ipText
-                                                          ? System.Net.IPAddress.Parse(ipText)
-                                                          : System.Net.IPAddress.Any
+                                      RootKeys:             rtKeys,
+                                      Port:                 roughtimePort,
+                                      ListenAddress:        listenAddress?.ToString() is { Length: > 0 } ipText
+                                                                ? System.Net.IPAddress.Parse(ipText)
+                                                                : System.Net.IPAddress.Any,
+                                      InheritedUdpSockets:  systemd?.RoughtimeUDP,
+                                      InheritedTcpSockets:  systemd?.RoughtimeTCP
                                   );
+
             }
 
             await using var ownedRoughtime = roughtimeServer;
@@ -384,7 +416,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
             if (roughtimeServer is not null)
             {
-                Output.Line($"Roughtime listening on {server.ListenIPAddress}:{roughtimeServer.UdpPort}/udp+tcp");
+                if (roughtimeServer.InheritedUdpSockets.Count > 0 || roughtimeServer.InheritedTcpSockets.Count > 0)
+                {
+                    if (roughtimeServer.InheritedUdpSockets.Count > 0)
+                        Output.Line($"Roughtime listening on {Endpoints(roughtimeServer.InheritedUdpSockets)}/udp, handed over by systemd");
+                    if (roughtimeServer.InheritedTcpSockets.Count > 0)
+                        Output.Line($"Roughtime listening on {Endpoints(roughtimeServer.InheritedTcpSockets)}/tcp, handed over by systemd");
+                }
+                else
+                {
+                    Output.Line($"Roughtime listening on {server.ListenIPAddress}:{roughtimeServer.UdpPort}/udp+tcp");
+                }
+
+                if (roughtimeKeysPath is not null)
+                    Output.Line($"  Roughtime keys {(roughtimeKeysCreated ? "generated and saved to" : "loaded from")} {roughtimeKeysPath}");
+
                 foreach (var key in roughtimeServer.RootKeys)
                     Output.Line($"  Roughtime key ({key.Suite.PublicKeyType}, 0x{key.Suite.VersionId:X8}): {key.PublicKeyBase64}");
             }
@@ -406,7 +452,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             Output.Line("Ctrl-C to stop.");
             Output.Line();
 
-            systemdNotify?.Ready(StartupStatus(server));
+            systemdNotify?.Ready(StartupStatus(server, roughtimeServer));
 
             #region Run until interrupted
 
@@ -450,7 +496,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                 if (!quiet || systemdNotify is not null)
                 {
 
-                    var reporting = ReportMetrics(server, quiet ? null : Output, systemdNotify, stopping.Task);
+                    var reporting = ReportMetrics(server, roughtimeServer, quiet ? null : Output, systemdNotify, stopping.Task);
 
                     await stopping.Task.ConfigureAwait(false);
                     await reporting.ConfigureAwait(false);
@@ -482,6 +528,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             await server.ShutdownAsync();
 
             Output.Line($"  {server.Metrics}");
+            if (roughtimeServer is not null)
+                Output.Line($"  {roughtimeServer.Metrics}");
 
             return 0;
 
@@ -490,7 +538,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
 
         #region (private static) StartupStatus / PortOf / Endpoints
 
-        private static String StartupStatus(NTSServer Server)
+        private static String StartupStatus(NTSServer Server, RoughtimeServer? Roughtime = null)
         {
 
             var ke   = Server.InheritedNTSKESockets.Count > 0
@@ -504,8 +552,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                            : Server.NTPOverTLSPort is not null
                                  ? $", NTP-over-TLS {Server.ListenIPAddress}:{Server.NTPOverTLSPort}/tcp"
                                  : "";
+            var rt   = Roughtime is null
+                           ? ""
+                           : Roughtime.InheritedUdpSockets.Count > 0 || Roughtime.InheritedTcpSockets.Count > 0
+                                 ? $", Roughtime {Endpoints([ .. Roughtime.InheritedUdpSockets, .. Roughtime.InheritedTcpSockets ])}"
+                                 : $", Roughtime {Server.ListenIPAddress}:{Roughtime.UdpPort}/udp+tcp";
 
-            return $"Serving NTS-KE {ke}/tcp, NTP {ntp}/udp{tls}";
+            return $"Serving NTS-KE {ke}/tcp, NTP {ntp}/udp{tls}{rt}";
 
         }
 
@@ -535,20 +588,26 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
         /// than a line a second saying so, and a busy one should not print a line per request
         /// either. What an operator wants to see is that the numbers are moving.
         /// </remarks>
-        private static async Task ReportMetrics(NTSServer       Server,
-                                                Output?         Output,
-                                                SystemdNotify?  Notify,
-                                                Task            Stopping)
+        private static async Task ReportMetrics(NTSServer         Server,
+                                                RoughtimeServer?  Roughtime,
+                                                Output?           Output,
+                                                SystemdNotify?    Notify,
+                                                Task              Stopping)
         {
 
-            var previous = Server.Metrics.ToString();
+            String Format()
+                => Roughtime is not null
+                       ? $"{Server.Metrics} | {Roughtime.Metrics}"
+                       : Server.Metrics.ToString();
+
+            var previous = Format();
 
             while (!Stopping.IsCompleted)
             {
 
                 await Task.WhenAny(Stopping, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false);
 
-                var current = Server.Metrics.ToString();
+                var current = Format();
 
                 if (current != previous)
                 {

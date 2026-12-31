@@ -18,12 +18,15 @@
 #region Usings
 
 using System.Buffers.Binary;
+using System.Diagnostics.Metrics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
 using org.GraphDefined.Vanaheimr.Norn.Roughtime;
 
 #endregion
@@ -506,6 +509,183 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
         private sealed class FixedTimeProvider(DateTimeOffset FixedUtcNow) : TimeProvider
         {
             public override DateTimeOffset GetUtcNow() => FixedUtcNow;
+        }
+
+        #endregion
+
+        #region Persistent key store, System.Diagnostics.Metrics & systemd socket activation
+
+        [Test]
+        public void KeyStore_CreateLoad_PreservesIdentityAcrossRestarts_AndRejectsTamperedKeys()
+        {
+
+            var path = Path.Combine(Path.GetTempPath(), $"norn-rt-keys-{Guid.NewGuid():N}.json");
+
+            try
+            {
+
+                var (createdKeys, wasCreated) = RoughtimeKeyStore.LoadOrCreate(
+                                                    path,
+                                                    [ RoughtimeSuites.Ed25519, RoughtimeSuites.Ed448, RoughtimeSuites.MLDsa65 ]
+                                                );
+
+                Assert.That(wasCreated, Is.True);
+                Assert.That(createdKeys.Count, Is.EqualTo(3));
+
+                var (reloadedKeys, wasCreatedAgain) = RoughtimeKeyStore.LoadOrCreate(path);
+                Assert.That(wasCreatedAgain, Is.False);
+                Assert.That(reloadedKeys.Count, Is.EqualTo(3));
+
+                for (var i = 0; i < 3; i++)
+                {
+                    Assert.That(reloadedKeys[i].Suite.VersionId, Is.EqualTo(createdKeys[i].Suite.VersionId));
+                    Assert.That(reloadedKeys[i].PublicKey,       Is.EqualTo(createdKeys[i].PublicKey));
+                    Assert.That(reloadedKeys[i].PrivateKey,      Is.EqualTo(createdKeys[i].PrivateKey));
+                }
+
+                // Corrupt one character of the stored publicKey so privateKey != publicKey.
+                var json = File.ReadAllText(path);
+                var origPubB64 = Convert.ToBase64String(createdKeys[0].PublicKey);
+                var flippedPub = (Byte[]) createdKeys[0].PublicKey.Clone();
+                flippedPub[0] ^= 0xFF;
+                var badPubB64  = Convert.ToBase64String(flippedPub);
+                File.WriteAllText(path, json.Replace(origPubB64, badPubB64, StringComparison.Ordinal));
+
+                var ex = Assert.Throws<InvalidDataException>(() => RoughtimeKeyStore.Load(path));
+                Assert.That(ex!.Message, Does.Contain("does not match"));
+                Assert.That(ex.Message,  Does.Not.Contain(Convert.ToBase64String(createdKeys[0].PrivateKey)));
+
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+
+        }
+
+
+        [Test]
+        public async Task Server_PublishesDiagnosticsMetrics_ThroughMeterListener()
+        {
+
+            var counters   = new Dictionary<String, Int64>(StringComparer.Ordinal);
+            var durations  = new List<Double>();
+            var key        = RoughtimeSuites.Ed25519.GenerateKeyPair();
+
+            await using var server = new RoughtimeServer(
+                                         RootKeys:       [ key ],
+                                         Port:           IPPort.Zero,
+                                         ListenAddress:  System.Net.IPAddress.Loopback,
+                                         EnableUdp:      true,
+                                         EnableTcp:      true
+                                     );
+            await server.StartAsync();
+
+            var myPort = (Int32) server.UdpPort!.Value.ToUInt16();
+
+            using var listener = new MeterListener();
+            listener.InstrumentPublished = (instrument, l) => {
+                if (instrument.Meter.Name == RoughtimeServerMeter.MeterName)
+                    l.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<Int64>((instrument, measurement, tags, _) => {
+                var portMatches = false;
+                String? qualifier = null;
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "server.port" && tag.Value is Int32 p && p == myPort)
+                        portMatches = true;
+                    if (tag.Key is "norn.transport" or "norn.reason")
+                        qualifier = tag.Value?.ToString();
+                }
+                if (portMatches)
+                    counters[qualifier is null ? instrument.Name : $"{instrument.Name}:{qualifier}"] = measurement;
+            });
+            listener.SetMeasurementEventCallback<Double>((instrument, measurement, tags, _) => {
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "server.port" && tag.Value is Int32 p && p == myPort)
+                    {
+                        durations.Add(measurement);
+                        break;
+                    }
+                }
+            });
+            listener.Start();
+
+            var client = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(5));
+            var udpEp  = new RoughtimeServerEndpoint("u", key.Suite, key.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", server.UdpPort.Value) ]);
+            var tcpEp  = new RoughtimeServerEndpoint("t", key.Suite, key.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", server.TcpPort!.Value) ]);
+
+            Assert.That((await client.QuerySingleAsync(udpEp)).Success, Is.True);
+            Assert.That((await client.QuerySingleAsync(tcpEp)).Success, Is.True);
+
+            // Trigger amplification refusal directly.
+            var shortReq = RoughtimeClient.BuildRequestPacket(key.Suite, key.PublicKey, RandomNumberGenerator.GetBytes(32), RoughtimeTransport.Tcp);
+            Assert.That(server.HandleRequestPacket(shortReq, RoughtimeTransport.Udp), Is.Null);
+
+            listener.RecordObservableInstruments();
+
+            Assert.Multiple(() => {
+                Assert.That(counters["norn.roughtime.server.requests:udp"],                    Is.GreaterThanOrEqualTo(1));
+                Assert.That(counters["norn.roughtime.server.requests:tcp"],                    Is.GreaterThanOrEqualTo(1));
+                Assert.That(counters["norn.roughtime.server.responses"],                       Is.GreaterThanOrEqualTo(2));
+                Assert.That(counters["norn.roughtime.server.requests.refused:amplification"],  Is.EqualTo(1));
+                Assert.That(counters["norn.roughtime.server.delegation_rotations"],            Is.EqualTo(1));
+                Assert.That(durations.Count,                                                   Is.GreaterThanOrEqualTo(2));
+            });
+
+        }
+
+
+        [Test]
+        public async Task SystemdSockets_RoutesRoughtimeUdpAndTcp_AndServerLeavesInheritedSocketsOpen()
+        {
+
+            var udpSock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram,  ProtocolType.Udp);
+            var tcpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            udpSock.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            tcpSock.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            tcpSock.Listen(16);
+
+            using var systemd = SystemdSockets.From(
+                                    ListenPID:      "4242",
+                                    ListenFDs:      "2",
+                                    ListenFDNames:  "roughtime:roughtime",
+                                    ProcessId:      4242,
+                                    SocketOf:       fd => fd == 3 ? udpSock : tcpSock
+                                );
+
+            Assert.That(systemd, Is.Not.Null);
+            Assert.That(systemd!.RoughtimeUDP.Count, Is.EqualTo(1));
+            Assert.That(systemd.RoughtimeTCP.Count,  Is.EqualTo(1));
+
+            var key    = RoughtimeSuites.Ed448.GenerateKeyPair();
+            var client = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(5));
+
+            await using (var server1 = new RoughtimeServer(
+                                           RootKeys:             [ key ],
+                                           InheritedUdpSockets:  systemd.RoughtimeUDP,
+                                           InheritedTcpSockets:  systemd.RoughtimeTCP
+                                       ))
+            {
+                await server1.StartAsync();
+
+                var udpRes = await client.QuerySingleAsync(new RoughtimeServerEndpoint(
+                                 "sd-udp", key.Suite, key.PublicKey,
+                                 [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", server1.UdpPort!.Value) ]));
+                var tcpRes = await client.QuerySingleAsync(new RoughtimeServerEndpoint(
+                                 "sd-tcp", key.Suite, key.PublicKey,
+                                 [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", server1.TcpPort!.Value) ]));
+
+                Assert.That(udpRes.Success, Is.True, udpRes.ErrorMessage);
+                Assert.That(tcpRes.Success, Is.True, tcpRes.ErrorMessage);
+            }
+
+            // Inherited sockets must still be open after server1 shuts down (owned by SystemdSockets).
+            Assert.That(udpSock.LocalEndPoint, Is.Not.Null);
+            Assert.That(tcpSock.LocalEndPoint, Is.Not.Null);
+
         }
 
         #endregion
