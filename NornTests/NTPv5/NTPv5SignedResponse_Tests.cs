@@ -54,19 +54,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task StartServers()
         {
 
-            withKey      = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withKey      = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                     NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                     NTSKEPort:           FreePorts.TCP(),
                                                                      NTSPort:             FreePorts.UDP(),
                                                                      KeyPair:             KeyPair.GenerateECKeys(7),
                                                                      MasterKeysFilePath:  null,
                                                                      NTPv5:               NTPv5Support.Draft));
 
-            withP521Key  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withP521Key  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                     NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                     NTSKEPort:           FreePorts.TCP(),
                                                                      NTSPort:             FreePorts.UDP(),
                                                                      KeyPair:             KeyPair.GenerateECKeys(9, "secp521r1"),
                                                                      MasterKeysFilePath:  null,
                                                                      NTPv5:               NTPv5Support.Draft));
 
-            withoutKey   = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withoutKey   = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                     NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                     NTSKEPort:           FreePorts.TCP(),
                                                                      NTSPort:             FreePorts.UDP(),
                                                                      MasterKeysFilePath:  null,
                                                                      NTPv5:               NTPv5Support.Draft));
@@ -100,7 +106,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client  = Client(withKey!);
 
-            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var before        = withKey!.Metrics.NTPSignedResponsesSent;
@@ -158,7 +164,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client  = Client(withP521Key!);
 
-            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var result        = await client.QueryNTPv5(NTSKEResponse:       ke.Response,
@@ -192,7 +198,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client  = Client(withoutKey!);
 
-            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var started       = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -226,7 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client  = Client(withKey!);
 
-            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var before        = withKey!.Metrics.NTPSignedResponsesSent;
@@ -259,7 +265,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client  = Client(withKey!);
 
-            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ke            = await client.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var keyExchange   = ke.Response!;

@@ -64,7 +64,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         public async Task StartTheServer()
         {
 
-            server = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            server = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                               NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                               NTSKEPort:           FreePorts.TCP(),
                                                                NTSPort:             FreePorts.UDP(),
                                                                MasterKeysFilePath:  null,
                                                                NTSKEOverTLS:        false,

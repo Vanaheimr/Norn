@@ -70,6 +70,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         private static Task<NTSServer> StartLoopbackServer(DNSClient? DNSClient = null)
 
             => FreePorts.Start(() => new NTSServer(
+                                         NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                         NTSKERequestTimeout:    Patience.ForAnAnswer,
                                          NTSKEPort:          FreePorts.TCP(),
                                          NTSPort:            FreePorts.UDP(),
                                          ListenIPAddress:    IPv4Address.Localhost,
@@ -114,7 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                     Timeout:                    TimeSpan.FromSeconds(5)
                                 ))
             {
-                using var ke = await client.GetNTSKERecords();
+                using var ke = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
                 Assert.That(ke.Success, Is.True, ke.ErrorMessage);
             }
 
@@ -194,7 +196,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                          Timeout:                    TimeSpan.FromSeconds(5)
                                      );
 
-            var result = await client.GetNTSKERecords();
+            var result = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
             Assert.That(result.Success, Is.True, result.ErrorMessage);
             Assert.That(result.TLSInfo, Is.Not.Null);

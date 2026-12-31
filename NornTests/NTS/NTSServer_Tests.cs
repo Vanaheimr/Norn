@@ -61,6 +61,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             ntsServer = await FreePorts.Start(() => new NTSServer(
+                                                        NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                        NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                         NTSKEPort: FreePorts.TCP(),
                                                         NTSPort:   FreePorts.UDP(),
                                                         MasterKeysFilePath: null,
@@ -135,7 +137,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                                               }
                                               );
 
-            var ntsKEResult                = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+            var ntsKEResult                = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
             var ntsKEResponse              = ntsKEResult.Response!;
 
             Assert.That(ntsKEResult.Success,                    Is.True, ntsKEResult.ErrorMessage);
@@ -268,6 +270,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var server    = await FreePorts.Start(() => {
                                 var udpPort = FreePorts.UDP();
                                 return new NTSServer(
+                                           NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                           NTSKERequestTimeout:    Patience.ForAnAnswer,
                                            NTSKEPort:          FreePorts.TCP(),
                                            NTSPort:            udpPort,
                                            ExternalURLs:       [ URL.Parse($"udp://localhost:{udpPort}") ],
@@ -293,7 +297,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                                      sslPolicyErrors) => TLSValidationResult.Success()
                                     );
 
-                var ntsKEResult   = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var ntsKEResult   = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
                 var ntsKEResponse = ntsKEResult.Response!;
 
                 Assert.That(ntsKEResult.Success, Is.True, ntsKEResult.ErrorMessage);
@@ -373,7 +377,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                                               }
                                               );
 
-            var ntsKEResult                = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+            var ntsKEResult                = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
             var ntsKEResponse              = ntsKEResult.Response!;
 
             Assert.That(ntsKEResult.Success,                              Is.True, ntsKEResult.ErrorMessage);
@@ -527,7 +531,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                              }
                             );
 
-            var result    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+            var result    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
             var tls       = result.TLSInfo;
 
             Assert.That(result.Success,  Is.True, result.ErrorMessage);
@@ -572,7 +576,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                 IPVersionPreference:  IPVersionPreference.IPv4Only
                             );
 
-            var result    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+            var result    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
             var tls       = result.TLSInfo;
 
             Assert.That(result.Success,  Is.False, "a self-signed certificate was accepted without anybody saying so");

@@ -293,7 +293,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         public async Task ARotatedKey_StillOpensItsCookies_AForgottenOneDoesNot()
         {
 
-            var server   = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            var server   = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                     NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                     NTSKEPort:           FreePorts.TCP(),
                                                                      NTSPort:             FreePorts.UDP(),
                                                                      MasterKeysFilePath:  KeyFile));
 
@@ -302,7 +304,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ClientOf(server.TCPPort, ntpPort).GetNTSKERecords(RequestNTSPublicKeys: false);
+                var ntsKEResult  = await ClientOf(server.TCPPort, ntpPort).GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success, Is.True, ntsKEResult.ErrorMessage);
 
@@ -361,7 +363,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         public async Task ACookieOutlivesARestart()
         {
 
-            var first          = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            var first          = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                           NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                           NTSKEPort:           FreePorts.TCP(),
                                                                            NTSPort:             FreePorts.UDP(),
                                                                            MasterKeysFilePath:  KeyFile));
 
@@ -373,7 +377,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult = await ClientOf(ntsKEPort, ntpPort).GetNTSKERecords(RequestNTSPublicKeys: false);
+                var ntsKEResult = await ClientOf(ntsKEPort, ntpPort).GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success, Is.True, ntsKEResult.ErrorMessage);
 
@@ -386,7 +390,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             }
 
 
-            var stranger       = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            var stranger       = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                           NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                           NTSKEPort:           FreePorts.TCP(),
                                                                            NTSPort:             ntpPort,
                                                                            MasterKeysFilePath:  Path.Combine(directory, "otherKeys.json")));
 
@@ -405,7 +411,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             }
 
 
-            var second         = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            var second         = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                           NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                           NTSKEPort:           FreePorts.TCP(),
                                                                            NTSPort:             ntpPort,
                                                                            MasterKeysFilePath:  KeyFile));
 

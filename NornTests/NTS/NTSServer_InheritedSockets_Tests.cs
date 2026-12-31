@@ -79,7 +79,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                                            sslPolicyErrors) => TLSValidationResult.Success()
                                          );
 
-                    var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+                    var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                     Assert.That(ntsKEResult.Success, Is.True, $"server {generation}: {ntsKEResult.ErrorMessage}");
 
@@ -122,6 +122,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var ntsKEPort      = IPPort.Parse(((IPEndPoint) tcp.LocalEndPoint!).Port);
 
             await using var server = new NTSServer(
+                                         NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                         NTSKERequestTimeout:    Patience.ForAnAnswer,
                                          MasterKeysFilePath:     null,
                                          InheritedNTPSockets:    [ udp ],
                                          InheritedNTSKESockets:  [ tcp ]
@@ -143,7 +145,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                                    sslPolicyErrors) => TLSValidationResult.Success()
                                  );
 
-            var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,                        Is.True, ntsKEResult.ErrorMessage);
             Assert.That(ntsKEResult.Response!.NTPv4Ports,           Is.EqualTo(new[] { ntpPort }), "the port named");
@@ -185,6 +187,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             {
 
                 var server = new NTSServer(
+                                 NTSKEHandshakeTimeout:       Patience.ForAnAnswer,
+                                 NTSKERequestTimeout:         Patience.ForAnAnswer,
                                  NTSKEOverTLS:                false,
                                  MasterKeysFilePath:          null,
                                  SSHHostKeys:                 [ hostKey ],
@@ -206,7 +210,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                    "127.0.0.1",
                                                    tlsPort,
                                                    (sender, certificate, chain, client, policyErrors) => TLSValidationResult.Success(),
-                                                   Timeout: TimeSpan.FromSeconds(10)
+                                                   Timeout: Patience.ForAnAnswer
                                                ).QueryTime();
 
                     Assert.That(tlsResult.Success, Is.True, $"server {generation}, NTP over TLS: {tlsResult}");
@@ -227,7 +231,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                              IPVersionPreference:  IPVersionPreference.IPv4Only
                                          );
 
-                    var ntsKEResult    = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+                    var ntsKEResult    = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
                     Assert.That(ntsKEResult.Success, Is.True, $"server {generation}, NTS-KE over SSH: {ntsKEResult.ErrorMessage}");
 
@@ -308,6 +312,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var ntpPort        = IPPort.Parse(((IPEndPoint) udp.LocalEndPoint!).Port);
 
             await using var server = new NTSServer(
+                                         NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                         NTSKERequestTimeout:    Patience.ForAnAnswer,
                                          NTSPort:              ntpPort,
                                          NTSKEOverTLS:         false,
                                          MasterKeysFilePath:   null,

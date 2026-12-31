@@ -57,6 +57,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             ntsServer = await FreePorts.Start(() => new NTSServer(
+                                                        NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                        NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                         NTSKEPort:           FreePorts.TCP(),
                                                         NTSPort:             FreePorts.UDP(),
                                                         MasterKeysFilePath:  null,
@@ -165,7 +167,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                              IPVersionPreference:  IPVersionPreference.IPv4Only
                                          );
 
-            var ntsKEResult            = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+            var ntsKEResult            = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,  Is.True, ntsKEResult.ErrorMessage);
 

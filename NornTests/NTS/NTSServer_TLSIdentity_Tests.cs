@@ -53,7 +53,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var first   = Identity("first.test");
             var second  = Identity("second.test");
 
-            var server  = await FreePorts.Start(() => new NTSServer(NTSKEPort:             FreePorts.TCP(),
+            var server  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout: Patience.ForAnAnswer,
+                                                                    NTSKERequestTimeout:   Patience.ForAnAnswer,
+                                                                    NTSKEPort:             FreePorts.TCP(),
                                                                     NTSPort:               FreePorts.UDP(),
                                                                     TLSCertificate:        first.Certificate,
                                                                     TLSPrivateKey:         first.PrivateKey,
@@ -65,7 +67,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Byte[]? shown         = null;
                 var     client        = ClientOf(server.TCPPort, server.UDPPort, certificate => shown = certificate);
 
-                var     before        = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var     before        = await client.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(before.Success, Is.True, before.ErrorMessage);
                 Assert.That(shown,          Is.EqualTo(first.Certificate.GetEncoded()), "the first certificate was not shown");
@@ -75,7 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(server.TLSCertificate,        Is.SameAs(second.Certificate));
                 Assert.That(server.TLSServerSubjectName,  Is.EqualTo("second.test"));
 
-                var     after         = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var     after         = await client.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(after.Success,  Is.True, after.ErrorMessage);
                 Assert.That(shown,          Is.EqualTo(second.Certificate.GetEncoded()), "the second certificate was not shown");

@@ -58,6 +58,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             ntsServer   = await FreePorts.Start(() => new NTSServer(
+                                                          NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                          NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                           NTSKEPort:           FreePorts.TCP(),
                                                           NTSPort:             FreePorts.UDP(),
                                                           MasterKeysFilePath:  null

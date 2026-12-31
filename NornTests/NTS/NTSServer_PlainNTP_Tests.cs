@@ -193,7 +193,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                              IPVersionPreference:  IPVersionPreference.IPv4Only
                                          );
 
-            var ntsKEResult            = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+            var ntsKEResult            = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,  Is.True, ntsKEResult.ErrorMessage);
 

@@ -49,14 +49,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         public async Task ARunningServerReportsTheNewDescription_AndItsClientsGoOn()
         {
 
-            var server = await FreePorts.Start(() => new NTSServer(NTSKEPort:  FreePorts.TCP(),
+            var server = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                   NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                   NTSKEPort:  FreePorts.TCP(),
                                                                    NTSPort:    FreePorts.UDP()));
 
             try
             {
 
                 var client       = ClientOf(server.TCPPort, server.UDPPort);
-                var keyExchange  = await client.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var keyExchange  = await client.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(keyExchange.Success, Is.True, keyExchange.ErrorMessage);
 

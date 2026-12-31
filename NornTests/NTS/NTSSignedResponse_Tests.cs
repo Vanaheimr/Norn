@@ -57,7 +57,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords();
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -104,7 +104,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -156,7 +156,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
                 Assert.That(ntsKEResult.Response!.PublicKeys,                      Is.Empty);
@@ -176,7 +176,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
                 // Asked for key 7 by its id: its word was wanted, and there is nothing
                 // to check it against.
-                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
                 var askedFor7    = await ntsClient.QueryTime(
                                              NTSKEResponse:       ntsKEResult.Response,
@@ -218,7 +218,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -378,7 +378,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -445,7 +445,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
                 Assert.That(ntsKEResult.Response!.PublicKeys.Any(),                Is.EqualTo(HandedOut));
@@ -488,7 +488,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -554,7 +554,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -697,7 +697,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(ntsServer.CurrentKeyId,                                Is.EqualTo(8));
                 Assert.That(ntsServer.PublicKeys.Select(key => key.Id),            Is.EqualTo(new UInt16[] { 7, 8, 9, 10 }));
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
 
@@ -716,7 +716,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(anyKey.SignatureKeyId,                                 Is.EqualTo(8));
 
                 // Asked for its predecessor, which is still valid: that one.
-                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 var predecessor  = await ntsClient.QueryTime(
                                              NTSKEResponse:       ntsKEResult.Response,
@@ -730,7 +730,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(predecessor.SignatureKeyId,                            Is.EqualTo(7));
 
                 // Asked for its successor, whose day has not come: not signed.
-                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 var successor    = await ntsClient.QueryTime(
                                              NTSKEResponse:       ntsKEResult.Response,
@@ -780,7 +780,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(() => ntsServer.AddKeyPair(KeyPair.GenerateECKeys(0)), Throws.ArgumentException, "0 asks for no key in particular");
                 Assert.That(ntsServer.CurrentKeyId,                                Is.EqualTo(8));
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
                 Assert.That(ntsKEResult.Response!.PublicKeys.Select(key => key.Id), Is.EqualTo(new UInt16[] { 8, 7 }));
@@ -799,7 +799,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(ntsServer.RemoveKeyPair(8),                            Is.False);
                 Assert.That(ntsServer.CurrentKeyId,                                Is.EqualTo(7));
 
-                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
                 Assert.That(ntsKEResult.Response!.PublicKeys.Select(key => key.Id), Is.EqualTo(new UInt16[] { 7 }));
@@ -899,7 +899,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             try
             {
 
-                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                var ntsKEResult  = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(ntsKEResult.Success,                                   Is.True, ntsKEResult.ErrorMessage);
                 Assert.That(ntsKEResult.Response!.PublicKeys.Select(key => key.Id), Is.EquivalentTo(new UInt16[] { 7, 8 }));
@@ -919,7 +919,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 Assert.That(askedFor8.SignatureVerification,                       Is.EqualTo(NTSSignatureVerification.WrongKey));
                 Assert.That(askedFor8.SignatureKeyId,                              Is.EqualTo(7));
 
-                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true);
+                ntsKEResult      = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: true, Timeout: Patience.ForAnAnswer);
 
                 var askedForAny  = await ntsClient.QueryTime(
                                              NTSKEResponse:       ntsKEResult.Response,
@@ -1102,6 +1102,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         private static Task<(NTSServer, NTSClient)> Start(KeyPair? KeyPair, params KeyPair[] KeyPairs)
 
             => Start((ntsKEPort, ntpPort) => new NTSServer(
+                                                 NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                 NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                  NTSKEPort:           ntsKEPort,
                                                  NTSPort:             ntpPort,
                                                  KeyPair:             KeyPair,

@@ -230,7 +230,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             var plain  = await client.QueryNTPv5(ExtensionFields: AskForTAI());
 
-            var ke     = await client.GetNTSKERecords();
+            var ke     = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var nts    = await client.QueryNTPv5(NTSKEResponse: ke.Response, ExtensionFields: AskForTAI());

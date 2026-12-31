@@ -88,6 +88,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             ntsServer = await FreePorts.Start(() => new NTSServer(
+                                                        NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                        NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                         NTSKEPort:           FreePorts.TCP(),
                                                         NTSPort:             FreePorts.UDP(),
                                                         MasterKeysFilePath:  null,
@@ -561,9 +563,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             await using var sshClient  = await ConnectAsync(clientKey);
             var ntsClient              = NewNTSClient();
 
-            var first                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
-            var second                 = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
-            var third                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+            var first                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
+            var second                 = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
+            var third                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
             Assert.That(first. Success, Is.True, first. ErrorMessage);
             Assert.That(second.Success, Is.True, second.ErrorMessage);
@@ -619,7 +621,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
                 await using var sshClient  = await ConnectAsync(clientKey);
 
-                var served                 = await NewNTSClient().GetNTSKERecordsOverSSH(sshClient);
+                var served                 = await NewNTSClient().GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(served.Success, Is.True, served.ErrorMessage);
 
@@ -687,8 +689,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 await using var sshClient  = await ConnectAsync(clientKey);
                 var ntsClient              = NewNTSClient();
 
-                var first                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
-                var second                 = await ntsClient.GetNTSKERecordsOverSSH(sshClient);
+                var first                  = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
+                var second                 = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(first. Success, Is.True, first. ErrorMessage);
                 Assert.That(second.Success, Is.True, second.ErrorMessage);

@@ -134,19 +134,25 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task StartServers()
         {
 
-            server        = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            server        = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null,
                                                                       NTPv5:               NTPv5Support.Draft));
 
-            ntsOnly       = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            ntsOnly       = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null,
                                                                       PlainNTP:            false,
                                                                       InterleavedMode:     InterleavedModePolicy.AuthenticatedOnly,
                                                                       NTPv5:               NTPv5Support.Draft));
 
-            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null));
 
@@ -176,9 +182,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task TheKeyExchange_AgreesToNTPv5_WhereBothCan()
         {
 
-            var v5        = await ClientOf(server!,       NTPv5Support.Draft).   GetNTSKERecords();
-            var fallback  = await ClientOf(withoutNTPv5!, NTPv5Support.Draft).   GetNTSKERecords();
-            var v4        = await ClientOf(server!,       NTPv5Support.Disabled).GetNTSKERecords();
+            var v5        = await ClientOf(server!,       NTPv5Support.Draft).   GetNTSKERecords(Timeout: Patience.ForAnAnswer);
+            var fallback  = await ClientOf(withoutNTPv5!, NTPv5Support.Draft).   GetNTSKERecords(Timeout: Patience.ForAnAnswer);
+            var v4        = await ClientOf(server!,       NTPv5Support.Disabled).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
             Assert.That(v5.Success,        Is.True, v5.ErrorMessage);
             Assert.That(fallback.Success,  Is.True, fallback.ErrorMessage);
@@ -207,7 +213,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task AnNTSRequest_IsAnsweredWithNTS_AndNewCookies()
         {
 
-            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords();
+            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var uid       = RandomNumberGenerator.GetBytes(32);
@@ -254,7 +260,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task ATamperedRequest_GetsNothing_OrANAKWhereAsked()
         {
 
-            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords();
+            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var uid       = RandomNumberGenerator.GetBytes(32);
@@ -298,7 +304,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task CookiesAreGoodForTheirOwnProtocolAlone()
         {
 
-            var v4ke      = await ClientOf(server!, NTPv5Support.Disabled).GetNTSKERecords();
+            var v4ke      = await ClientOf(server!, NTPv5Support.Disabled).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(v4ke.Success, Is.True, v4ke.ErrorMessage);
 
             var uid       = RandomNumberGenerator.GetBytes(32);
@@ -310,7 +316,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
             Assert.That(response!.Flags, Is.EqualTo(NTPv5Flags.AuthenticationNAK), "an NTPv4 cookie in NTPv5");
 
             var v5client  = ClientOf(server, NTPv5Support.Draft);
-            var v5ke      = await v5client.GetNTSKERecords();
+            var v5ke      = await v5client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(v5ke.Success, Is.True, v5ke.ErrorMessage);
 
             // The NTPv4 query of NTSClient, with the cookies and keys of NTPv5.
@@ -334,7 +340,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             Assert.That(await AskAsync(ntsOnly!.UDPPort, NTPv5Packet.Request(Flags: NTPv5Flags.InterleavedMode).ToByteArray()), Is.Null, "plain NTPv5");
 
-            var ke        = await ClientOf(ntsOnly, NTPv5Support.Draft).GetNTSKERecords();
+            var ke        = await ClientOf(ntsOnly, NTPv5Support.Draft).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var uid       = RandomNumberGenerator.GetBytes(32);
@@ -374,7 +380,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task TheCorrection_MayFollowTheAuthenticator()
         {
 
-            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords();
+            var ke        = await ClientOf(server!, NTPv5Support.Draft).GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var uid       = RandomNumberGenerator.GetBytes(32);

@@ -149,6 +149,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
 
             // A server of NTS alone on UDP: over SSH it answers plain requests all the same.
             ntsServer          = await FreePorts.Start(() => new NTSServer(
+                                                                 NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                 NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                                  NTSKEPort:           FreePorts.TCP(),
                                                                  NTSPort:             FreePorts.UDP(),
                                                                  MasterKeysFilePath:  null,
@@ -160,6 +162,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                              ));
 
             withoutNTPOverSSH  = await FreePorts.Start(() => new NTSServer(
+                                                                 NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                 NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                                  NTSKEPort:           FreePorts.TCP(),
                                                                  NTSPort:             FreePorts.UDP(),
                                                                  MasterKeysFilePath:  null,
@@ -370,6 +374,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             var server = await FreePorts.Start(() => new NTSServer(
+                                                         NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                         NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                          NTSKEPort:           FreePorts.TCP(),
                                                          NTSPort:             FreePorts.UDP(),
                                                          MasterKeysFilePath:  null,

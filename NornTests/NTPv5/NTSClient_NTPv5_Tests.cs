@@ -57,12 +57,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task StartServers()
         {
 
-            server        = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            server        = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null,
                                                                       NTPv5:               NTPv5Support.Draft));
 
-            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null));
 
@@ -223,7 +227,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client = ClientOf(server!.UDPPort, ServerForKeyExchange: server);
 
-            var ke = await client.GetNTSKERecords();
+            var ke = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
             Assert.That(ke.Response!.NextProtocol, Is.EqualTo(NTPv5Draft.NTSNextProtocolId));
 
@@ -263,7 +267,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client = ClientOf(withoutNTPv5!.UDPPort, ServerForKeyExchange: withoutNTPv5);
 
-            var ke = await client.GetNTSKERecords();
+            var ke = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
             Assert.That(ke.Response!.NextProtocol, Is.Zero);
 
@@ -383,7 +387,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             var clock  = new AdjustableClock();
 
-            var ahead  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            var ahead  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                   NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                   NTSKEPort:           FreePorts.TCP(),
                                                                    NTSPort:             FreePorts.UDP(),
                                                                    MasterKeysFilePath:  null,
                                                                    TimeProvider:        clock,
@@ -394,7 +400,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
                 using var client = ClientOf(ahead.UDPPort, ServerForKeyExchange: ahead);
 
-                var ke      = await client.GetNTSKERecords();
+                var ke      = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
                 Assert.That(ke.Success,        Is.True, ke.ErrorMessage);
 
                 var honest  = await client.QueryNTPv5(NTSKEResponse: ke.Response);
@@ -404,7 +410,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
                 // is a new one, as the server no longer opens cookies that are ninety days old.
                 clock.Ahead = TimeSpan.FromDays(90);
 
-                var later   = await client.GetNTSKERecords();
+                var later   = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
                 Assert.That(later.Success,     Is.True, later.ErrorMessage);
 
                 var lie     = await client.QueryNTPv5(NTSKEResponse: later.Response);
@@ -473,7 +479,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             using var client = ClientOf(fake.Port, ServerForKeyExchange: server);
 
-            var ke = await client.GetNTSKERecords();
+            var ke = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             client.SeedCookies(ke.Response!);
@@ -505,7 +511,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
             using var interleaving = ClientOf(server.UDPPort, Interleaved: new NTPv5InterleavedAssociation());
             using var secured      = ClientOf(server.UDPPort, ServerForKeyExchange: server);
 
-            var ke = await secured.GetNTSKERecords();
+            var ke = await secured.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var before = server.Metrics;

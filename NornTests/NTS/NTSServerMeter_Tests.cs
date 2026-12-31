@@ -105,6 +105,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         private static Task<NTSServer> Server()
 
             => FreePorts.Start(() => new NTSServer(
+                                         NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                         NTSKERequestTimeout:    Patience.ForAnAnswer,
                                          NTSKEPort:           FreePorts.TCP(),
                                          NTSPort:             FreePorts.UDP(),
                                          MasterKeysFilePath:  null
@@ -148,7 +150,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                           RemoteCertificateValidator: (sender, certificate, chain, tlsClient, errors) => TLSValidationResult.Success()
                                       );
 
-            Assert.That((await client.GetNTSKERecords()).Response?.Cookies, Is.Not.Empty);
+            Assert.That((await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer)).Response?.Cookies, Is.Not.Empty);
 
             var seen = await Settled.Until(listener.Read,
                                            values => values.GetValueOrDefault("norn.ntp.server.requests.refused invalid") == 1 &&

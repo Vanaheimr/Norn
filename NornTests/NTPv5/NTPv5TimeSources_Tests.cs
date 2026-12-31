@@ -226,7 +226,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
         public async Task StartServer()
         {
 
-            server = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            server = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                               NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                               NTSKEPort:           FreePorts.TCP(),
                                                                NTSPort:             FreePorts.UDP(),
                                                                MasterKeysFilePath:  null,
                                                                NTPv5:               NTPv5Support.Draft));
@@ -275,7 +277,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPv5
 
             var plain  = await client.QueryNTPv5(ExtensionFields: AskForSources());
 
-            var ke     = await client.GetNTSKERecords();
+            var ke     = await client.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
             Assert.That(ke.Success, Is.True, ke.ErrorMessage);
 
             var nts    = await client.QueryNTPv5(NTSKEResponse: ke.Response, ExtensionFields: AskForSources());

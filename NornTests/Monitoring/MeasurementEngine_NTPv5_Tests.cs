@@ -56,12 +56,16 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Monitoring
         public async Task StartServers()
         {
 
-            withNTPv5     = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withNTPv5     = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null,
                                                                       NTPv5:               NTPv5Support.Draft));
 
-            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEPort:           FreePorts.TCP(),
+            withoutNTPv5  = await FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                      NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                      NTSKEPort:           FreePorts.TCP(),
                                                                       NTSPort:             FreePorts.UDP(),
                                                                       MasterKeysFilePath:  null));
 

@@ -256,7 +256,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             for (var generation = 1; generation <= 2; generation++)
             {
 
-                var server = new NTSServer(MasterKeysFilePath:          null,
+                var server = new NTSServer(NTSKEHandshakeTimeout:       Patience.ForAnAnswer,
+                                           NTSKERequestTimeout:         Patience.ForAnAnswer,
+                                           MasterKeysFilePath:          null,
                                            ExternalURLs:                [ URL.Parse($"udp://localhost:{bound.UdpPort(0)}") ],
                                            InheritedNTPSockets:         handed.NTP,
                                            InheritedNTSKESockets:       handed.NTSKE,
@@ -438,7 +440,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                                                IPVersionPreference:         IPVersionPreference.IPv4Only,
                                                RemoteCertificateValidator:  (sender, certificate, chain, client, errors) => TLSValidationResult.Success());
 
-            var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success, Is.True, $"{Who}, NTS-KE: {ntsKEResult.ErrorMessage}");
 
@@ -450,7 +452,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             var tlsResult      = await new NTPOverTLSClient("127.0.0.1",
                                                            NTPOverTLSPort,
                                                            (sender, certificate, chain, client, errors) => TLSValidationResult.Success(),
-                                                           Timeout: TimeSpan.FromSeconds(10)).QueryTime();
+                                                           Timeout: Patience.ForAnAnswer).QueryTime();
 
             Assert.That(tlsResult.Success, Is.True, $"{Who}, NTP over TLS: {tlsResult}");
 

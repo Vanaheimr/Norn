@@ -54,7 +54,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTPOverTLS
                                                    TimeSpan?                                                IdleTimeout                 = null,
                                                    Byte?                                                    LeapIndicator               = null)
 
-            => FreePorts.Start(() => new NTSServer(NTSKEPort:                             FreePorts.TCP(),
+            => FreePorts.Start(() => new NTSServer(NTSKEHandshakeTimeout:                 Patience.ForAnAnswer,
+                                                   NTSKERequestTimeout:                   Patience.ForAnAnswer,
+                                                   NTSKEPort:                             FreePorts.TCP(),
                                                    NTSPort:                               FreePorts.UDP(),
                                                    MasterKeysFilePath:                    null,
                                                    LeapIndicator:                         LeapIndicator,

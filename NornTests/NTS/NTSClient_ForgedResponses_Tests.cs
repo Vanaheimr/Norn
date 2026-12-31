@@ -60,6 +60,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             ntsServer   = await FreePorts.Start(() => new NTSServer(
+                                                          NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                          NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                           NTSKEPort:           FreePorts.TCP(),
                                                           NTSPort:             FreePorts.UDP(),
                                                           MasterKeysFilePath:  null
@@ -92,7 +94,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             using var forger   = new Forger(ntpEndPoint, ForwardToServer: true);
 
             var ntsClient      = ClientFor(forger.Port);
-            var ntsKEResult    = await ntsClient.GetNTSKERecords();
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,                 Is.True, ntsKEResult.ErrorMessage);
 
@@ -126,7 +128,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             using var forger   = new Forger(ntpEndPoint, ForwardToServer: false);
 
             var ntsClient      = ClientFor(forger.Port);
-            var ntsKEResult    = await ntsClient.GetNTSKERecords();
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,                 Is.True, ntsKEResult.ErrorMessage);
 
@@ -163,7 +165,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             using var forger   = new Forger(ntpEndPoint, ForwardToServer: true, ForgeFromElsewhere: true);
 
             var ntsClient      = ClientFor(forger.Port);
-            var ntsKEResult    = await ntsClient.GetNTSKERecords();
+            var ntsKEResult    = await ntsClient.GetNTSKERecords(Timeout: Patience.ForAnAnswer);
 
             Assert.That(ntsKEResult.Success,                 Is.True, ntsKEResult.ErrorMessage);
 

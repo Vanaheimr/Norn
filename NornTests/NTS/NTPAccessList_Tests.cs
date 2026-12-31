@@ -319,13 +319,13 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
                 var ntpResponse   = await AskForTheTimeAsync(ntpPort);
 
                 var ntsClient     = NewNTSClient(ntpPort, kePort);
-                var overTLS       = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false);
+                var overTLS       = await ntsClient.GetNTSKERecords(RequestNTSPublicKeys: false, Timeout: Patience.ForAnAnswer);
                 var query         = overTLS.Success
                                         ? await ntsClient.QueryTime(NTSKEResponse: overTLS.Response!, Timeout: TimeSpan.FromSeconds(5))
                                         : null;
 
                 await using var sshClient = await ConnectAsync(server, sshPort);
-                var overSSH       = await NewNTSClient(ntpPort).GetNTSKERecordsOverSSH(sshClient);
+                var overSSH       = await NewNTSClient(ntpPort).GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
                 Assert.Multiple(() => {
                     Assert.That(ntpResponse,                            Is.Not.Null,  "NTP was not answered");
@@ -366,6 +366,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             var server   = await FreePorts.Start(() => new NTSServer(
+                                                           NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                           NTSKERequestTimeout:    Patience.ForAnAnswer,
                                                            NTSKEPort:           FreePorts.TCP(),
                                                            NTSPort:             FreePorts.UDP(),
                                                            MasterKeysFilePath:  null,

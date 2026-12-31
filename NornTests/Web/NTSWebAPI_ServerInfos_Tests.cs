@@ -77,7 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Web
                                         }
                                     ) {
                                         BaseAddress  = new Uri($"{(Certificate is null ? "http" : "https")}://127.0.0.1:{HTTPServer.TCPPort}"),
-                                        Timeout      = TimeSpan.FromSeconds(20)
+                                        Timeout      = Patience.ForAnAnswer
                                     };
 
             }
