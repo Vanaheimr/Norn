@@ -9,7 +9,7 @@ comments, documentation and commit messages.
 
 | Area | Where |
 | --- | --- |
-| NTP packets, NTPv4 | `Norn/NTP/` |
+| NTP packets, NTPv4 | `Norn/NTPv4/` |
 | NTPv5, still a draft | `Norn/NTPv5/`, explained in its [README.md](Norn/NTPv5/README.md). What belongs to one revision of the draft is in `NTPv5Draft.cs` alone |
 | The key exchange (NTS-KE) over TLS and SSH | `Norn/NTS-KE/` |
 | Cookies, AEAD and the NTS extension fields | `Norn/NTS/` |
