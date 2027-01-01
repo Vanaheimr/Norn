@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -35,19 +36,92 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
     public sealed class RoughtimeClient
     {
 
+        #region Data
+
+        private readonly ConcurrentDictionary<String, RoughtimeServerBackoffState>  backoffByServer = new (StringComparer.Ordinal);
+
+        #endregion
+
         #region Properties
 
         /// <summary>
         /// Timeout for each individual server exchange (default: 5 seconds).
         /// </summary>
-        public TimeSpan  Timeout  { get; }
+        public TimeSpan                Timeout         { get; }
+
+        /// <summary>
+        /// RFC 10049 § 5 exponential backoff parameters (default: 1 s initial, base 1.5, 24 h max).
+        /// </summary>
+        public RoughtimeBackoffPolicy  BackoffPolicy   { get; }
+
+        /// <summary>
+        /// Clock source used to evaluate per-server backoff windows (injectable for deterministic tests).
+        /// </summary>
+        public TimeProvider            TimeProvider    { get; }
+
+        /// <summary>
+        /// When <c>true</c>, <see cref="QuerySingleAsync"/> waits out an active per-server backoff
+        /// window before transmitting instead of failing immediately with <c>BackoffRemaining</c>.
+        /// Default is <c>false</c> (non-blocking, matching <c>NTSClient</c>).
+        /// </summary>
+        public Boolean                 WaitForBackoff  { get; }
+
+        /// <summary>
+        /// Additional retry attempts performed inside a single <see cref="QuerySingleAsync"/> call
+        /// when <see cref="WaitForBackoff"/> is <c>true</c> (default: 0). Each failed attempt
+        /// advances the server's RFC 10049 § 5 exponential backoff before the next retry.
+        /// </summary>
+        public Int32                   MaxRetries      { get; }
 
         #endregion
 
         #region Constructor(s)
 
-        public RoughtimeClient(TimeSpan? Timeout = null)
-            => this.Timeout = Timeout ?? TimeSpan.FromSeconds(5);
+        public RoughtimeClient(TimeSpan?                Timeout         = null,
+                               RoughtimeBackoffPolicy?  BackoffPolicy   = null,
+                               TimeProvider?            TimeProvider    = null,
+                               Boolean                  WaitForBackoff  = false,
+                               Int32                    MaxRetries      = 0)
+        {
+
+            if (MaxRetries < 0)
+                throw new ArgumentOutOfRangeException(nameof(MaxRetries), "MaxRetries must be non-negative.");
+
+            this.Timeout         = Timeout       ?? TimeSpan.FromSeconds(5);
+            this.BackoffPolicy   = BackoffPolicy ?? RoughtimeBackoffPolicy.Default;
+            this.TimeProvider    = TimeProvider  ?? System.TimeProvider.System;
+            this.WaitForBackoff  = WaitForBackoff;
+            this.MaxRetries      = MaxRetries;
+
+        }
+
+        #endregion
+
+        #region Backoff state inspection
+
+        /// <summary>
+        /// Inspect the current RFC 10049 § 5 exponential backoff state for <paramref name="Endpoint"/>.
+        /// </summary>
+        public RoughtimeBackoffSnapshot GetBackoffState(RoughtimeServerEndpoint Endpoint)
+        {
+            ArgumentNullException.ThrowIfNull(Endpoint);
+            return GetBackoffState(Endpoint.ServerId);
+        }
+
+        /// <summary>
+        /// Inspect the current RFC 10049 § 5 exponential backoff state for a server identified by its
+        /// 32-octet <c>SRV</c> hash.
+        /// </summary>
+        public RoughtimeBackoffSnapshot GetBackoffState(ReadOnlySpan<Byte> ServerId)
+        {
+            var key = Convert.ToHexString(ServerId);
+            return backoffByServer.TryGetValue(key, out var state)
+                       ? state.Snapshot()
+                       : new RoughtimeBackoffSnapshot(0, TimeSpan.Zero, null);
+        }
+
+        private RoughtimeServerBackoffState StateFor(RoughtimeServerEndpoint Endpoint)
+            => backoffByServer.GetOrAdd(Convert.ToHexString(Endpoint.ServerId), _ => new RoughtimeServerBackoffState(BackoffPolicy));
 
         #endregion
 
@@ -258,8 +332,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         #region QuerySingleAsync(Endpoint, Nonce = null, ChainingRand = null, PreferredTransport = null, CancellationToken = default)
 
         /// <summary>
-        /// Query one Roughtime server, trying its configured addresses (and falling back to TCP
-        /// when UDP does not answer, per RFC 10049 § 5).
+        /// Query one Roughtime server, enforcing per-server RFC 10049 § 5 exponential backoff
+        /// across UDP and TCP attempts. The retry interval is reset ONLY after a properly signed
+        /// response is cryptographically verified.
         /// </summary>
         public async Task<RoughtimeQueryResult> QuerySingleAsync(RoughtimeServerEndpoint  Endpoint,
                                                                  Byte[]?                  Nonce               = null,
@@ -270,6 +345,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
 
             ArgumentNullException.ThrowIfNull(Endpoint);
 
+            var state   = StateFor(Endpoint);
             var nonce   = Nonce ?? RandomNumberGenerator.GetBytes(RoughtimeProtocol.NonceLength);
             var ordered = PreferredTransport is RoughtimeTransport pref
                               ? Endpoint.Addresses.OrderBy(a => a.Protocol == pref ? 0 : 1).ToArray()
@@ -278,58 +354,96 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                                     ? Endpoint.Addresses.OrderBy(a => a.Protocol == RoughtimeTransport.Tcp ? 0 : 1).ToArray()
                                     : Endpoint.Addresses.ToArray();
 
+            var maxAttempts = WaitForBackoff ? 1 + MaxRetries : 1;
             RoughtimeQueryResult? lastFailure = null;
 
-            foreach (var address in ordered)
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
 
-                var requestPacket = BuildRequestPacket(Endpoint.Suite, Endpoint.PublicKey, nonce, address.Protocol);
-                var started       = Stopwatch.GetTimestamp();
+                var now       = TimeProvider.GetUtcNow();
+                var remaining = state.RemainingDelay(now);
 
-                try
+                if (remaining > TimeSpan.Zero)
+                {
+                    if (!WaitForBackoff)
+                    {
+                        var snap = state.Snapshot();
+                        return new RoughtimeQueryResult(
+                                   false,
+                                   Endpoint.Name,
+                                   ordered[0].Protocol,
+                                   ServerPublicKey:   Endpoint.PublicKey,
+                                   ChainingRand:      ChainingRand,
+                                   ErrorMessage:      $"RFC 10049 § 5 backoff active for {Endpoint.Name}: retry allowed after {remaining.TotalSeconds:0.###} s (consecutive failures: {snap.ConsecutiveFailures}).",
+                                   BackoffRemaining:  remaining
+                               );
+                    }
+
+                    await Task.Delay(remaining, TimeProvider, CancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var address in ordered)
                 {
 
-                    var responsePacket = address.Protocol == RoughtimeTransport.Tcp
-                                             ? await ExchangeTcpAsync(address.Host, address.Port.ToUInt16(), requestPacket, CancellationToken).ConfigureAwait(false)
-                                             : await ExchangeUdpAsync(address.Host, address.Port.ToUInt16(), requestPacket, CancellationToken).ConfigureAwait(false);
+                    var requestPacket = BuildRequestPacket(Endpoint.Suite, Endpoint.PublicKey, nonce, address.Protocol);
+                    var started       = Stopwatch.GetTimestamp();
 
-                    var rtt = Stopwatch.GetElapsedTime(started);
+                    try
+                    {
 
-                    var validated = ValidateResponsePacket(
-                                        responsePacket,
-                                        requestPacket,
-                                        nonce,
-                                        [ Endpoint.Suite.VersionId ],
-                                        Endpoint.PublicKey,
-                                        Endpoint.Name,
-                                        address.Protocol,
-                                        ChainingRand,
-                                        rtt
-                                    );
+                        var responsePacket = address.Protocol == RoughtimeTransport.Tcp
+                                                 ? await ExchangeTcpAsync(address.Host, address.Port.ToUInt16(), requestPacket, CancellationToken).ConfigureAwait(false)
+                                                 : await ExchangeUdpAsync(address.Host, address.Port.ToUInt16(), requestPacket, CancellationToken).ConfigureAwait(false);
 
-                    if (validated.Success)
-                        return validated;
+                        var rtt = Stopwatch.GetElapsedTime(started);
 
-                    lastFailure = validated;
+                        var validated = ValidateResponsePacket(
+                                            responsePacket,
+                                            requestPacket,
+                                            nonce,
+                                            [ Endpoint.Suite.VersionId ],
+                                            Endpoint.PublicKey,
+                                            Endpoint.Name,
+                                            address.Protocol,
+                                            ChainingRand,
+                                            rtt
+                                        );
+
+                        if (validated.Success)
+                        {
+                            // RFC 10049 § 5: reset backoff ONLY after receiving a properly signed response.
+                            state.RecordValidSignedResponse();
+                            return validated;
+                        }
+
+                        lastFailure = validated;
+
+                    }
+                    catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception e)
+                    {
+                        lastFailure = new RoughtimeQueryResult(
+                                          false,
+                                          Endpoint.Name,
+                                          address.Protocol,
+                                          RoundTripTime:    Stopwatch.GetElapsedTime(started),
+                                          ServerPublicKey:  Endpoint.PublicKey,
+                                          ChainingRand:     ChainingRand,
+                                          RequestPacket:    requestPacket,
+                                          ErrorMessage:     e.Message
+                                      );
+                    }
 
                 }
-                catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception e)
-                {
-                    lastFailure = new RoughtimeQueryResult(
-                                      false,
-                                      Endpoint.Name,
-                                      address.Protocol,
-                                      RoundTripTime:    Stopwatch.GetElapsedTime(started),
-                                      ServerPublicKey:  Endpoint.PublicKey,
-                                      ChainingRand:     ChainingRand,
-                                      RequestPacket:    requestPacket,
-                                      ErrorMessage:     e.Message
-                                  );
-                }
+
+                // Every failed attempt (unreachable, timeout, malformed, OR invalid signature)
+                // advances this server's exponential backoff without resetting it.
+                var afterFailure = state.RecordFailure(TimeProvider.GetUtcNow());
+                if (lastFailure is not null)
+                    lastFailure = lastFailure with { BackoffRemaining = afterFailure.LastBackoffInterval };
 
             }
 

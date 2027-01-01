@@ -303,7 +303,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                                               Byte[]?                   ChainingRand        = null,
                                               Byte[]?                   RequestPacket       = null,
                                               Byte[]?                   ResponsePacket      = null,
-                                              String?                   ErrorMessage        = null)
+                                              String?                   ErrorMessage        = null,
+                                              TimeSpan?                 BackoffRemaining    = null)
     {
 
         /// <summary>

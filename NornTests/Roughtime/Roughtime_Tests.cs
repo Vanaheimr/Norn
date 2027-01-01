@@ -846,6 +846,96 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
 
         }
 
+        [Test]
+        public async Task ClientBackoff_FollowsRfc10049Formula_DoesNotResetOnInvalidSignature_AndResetsOnValidSignedResponse()
+        {
+
+            // 1. Exact RFC 10049 § 5 formula: min(1.5^(n-1), 86400) seconds.
+            var policy = RoughtimeBackoffPolicy.Default;
+            Assert.Multiple(() => {
+                Assert.That(policy.IntervalForFailure(0),     Is.EqualTo(TimeSpan.Zero));
+                Assert.That(policy.IntervalForFailure(1),     Is.EqualTo(TimeSpan.FromSeconds(1.0)));
+                Assert.That(policy.IntervalForFailure(2),     Is.EqualTo(TimeSpan.FromSeconds(1.5)));
+                Assert.That(policy.IntervalForFailure(3),     Is.EqualTo(TimeSpan.FromSeconds(2.25)));
+                Assert.That(policy.IntervalForFailure(4),     Is.EqualTo(TimeSpan.FromSeconds(3.375)));
+                Assert.That(policy.IntervalForFailure(100),   Is.EqualTo(TimeSpan.FromHours(24)));
+                Assert.That(policy.IntervalForFailure(10000), Is.EqualTo(TimeSpan.FromHours(24)));
+            });
+
+            // 2. Per-server backoff progression using an injectable clock:
+            //    - Unreachable server -> failure 1 (1.0 s), immediate retry blocked without network I/O
+            //    - Advance 1.0 s -> invalidly signed response (grease 100%) -> failure 2 (1.5 s), MUST NOT reset!
+            //    - Honest second server on the same client is unaffected
+            //    - Advance 1.5 s -> validly signed response -> resets ConsecutiveFailures to 0!
+            var clock    = new SteppingTimeProvider(DateTimeOffset.UtcNow);
+            var client   = new RoughtimeClient(Timeout: TimeSpan.FromMilliseconds(250), TimeProvider: clock);
+
+            var keyA     = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            var keyB     = RoughtimeSuites.Ed25519.GenerateKeyPair();
+
+            // Closed TCP port to trigger immediate failure #1.
+            var deadPort = FreePorts.TCP();
+            var epDead   = new RoughtimeServerEndpoint("server-a", keyA.Suite, keyA.PublicKey,
+                                                       [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", deadPort) ]);
+
+            var fail1 = await client.QuerySingleAsync(epDead);
+            Assert.That(fail1.Success, Is.False);
+            Assert.That(client.GetBackoffState(epDead).ConsecutiveFailures, Is.EqualTo(1));
+            Assert.That(client.GetBackoffState(epDead).LastBackoffInterval, Is.EqualTo(TimeSpan.FromSeconds(1.0)));
+
+            // Before 1.0 s has elapsed, client refuses immediately with BackoffRemaining > 0.
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            var blocked = await client.QuerySingleAsync(epDead);
+            Assert.That(blocked.Success,          Is.False);
+            Assert.That(blocked.BackoffRemaining, Is.EqualTo(TimeSpan.FromMilliseconds(500)));
+            Assert.That(client.GetBackoffState(epDead).ConsecutiveFailures, Is.EqualTo(1),
+                        "A locally gated attempt must not send packets or double-count failure.");
+
+            // Another server (keyB) on the same client has its own independent state and succeeds immediately.
+            await using var serverB = new RoughtimeServer([ keyB ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, EnableUdp: false, EnableTcp: true);
+            await serverB.StartAsync();
+            var epB = new RoughtimeServerEndpoint("server-b", keyB.Suite, keyB.PublicKey,
+                                                  [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", serverB.TcpPort!.Value) ]);
+            Assert.That((await client.QuerySingleAsync(epB)).Success, Is.True);
+
+            // Advance past the 1.0 s window, and point server-a at an instance with 100% corrupted SIG (GreaseProbability=1.0).
+            // RFC 10049 § 5: receiving an improperly signed response MUST NOT reset the retry interval!
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            await using (var badSigA = new RoughtimeServer([ keyA ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, EnableUdp: false, EnableTcp: true, GreaseProbability: 1.0))
+            {
+                await badSigA.StartAsync();
+                var epBadA = new RoughtimeServerEndpoint("server-a", keyA.Suite, keyA.PublicKey,
+                                                         [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", badSigA.TcpPort!.Value) ]);
+
+                var fail2 = await client.QuerySingleAsync(epBadA);
+                Assert.That(fail2.Success, Is.False);
+                Assert.That(client.GetBackoffState(epBadA).ConsecutiveFailures, Is.EqualTo(2));
+                Assert.That(client.GetBackoffState(epBadA).LastBackoffInterval, Is.EqualTo(TimeSpan.FromSeconds(1.5)));
+            }
+
+            // Advance past 1.5 s and now let server-a answer with a properly signed valid response -> resets backoff to 0!
+            clock.Advance(TimeSpan.FromSeconds(1.5));
+            await using (var goodA = new RoughtimeServer([ keyA ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, EnableUdp: false, EnableTcp: true))
+            {
+                await goodA.StartAsync();
+                var epGoodA = new RoughtimeServerEndpoint("server-a", keyA.Suite, keyA.PublicKey,
+                                                          [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", goodA.TcpPort!.Value) ]);
+
+                var ok = await client.QuerySingleAsync(epGoodA);
+                Assert.That(ok.Success, Is.True, ok.ErrorMessage);
+                Assert.That(client.GetBackoffState(epGoodA).ConsecutiveFailures,  Is.EqualTo(0));
+                Assert.That(client.GetBackoffState(epGoodA).NextAllowedAttemptAt, Is.Null);
+            }
+
+        }
+
+        private sealed class SteppingTimeProvider(DateTimeOffset InitialUtcNow) : TimeProvider
+        {
+            private DateTimeOffset current = InitialUtcNow;
+            public void Advance(TimeSpan Delta) => current += Delta;
+            public override DateTimeOffset GetUtcNow() => current;
+        }
+
         #endregion
 
     }
