@@ -610,18 +610,44 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
         {
 
             // Section 8.2 of the white paper: an administrator asks which clients were served, how,
-            // and when last - and why one was not.
-            var reported               = new System.Collections.Concurrent.ConcurrentQueue<NTSKEOverSSHExchange>();
+            // and when last - and why one was not. Use a dedicated server so a trailing report from
+            // a preceding test on the shared fixture server can never race into this queue.
+            var isolatedServer = await FreePorts.Start(() => new NTSServer(
+                                                                 NTSKEHandshakeTimeout:  Patience.ForAnAnswer,
+                                                                 NTSKERequestTimeout:    Patience.ForAnAnswer,
+                                                                 NTSKEPort:              FreePorts.TCP(),
+                                                                 NTSPort:                FreePorts.UDP(),
+                                                                 MasterKeysFilePath:     null,
+                                                                 SSHPort:                FreePorts.TCP(),
+                                                                 SSHAuthenticator:       SshUserAuthenticator.ForAuthorizedKeys(clientKey.PublicKeyBlob)
+                                                             ));
+
+            var reported       = new System.Collections.Concurrent.ConcurrentQueue<NTSKEOverSSHExchange>();
             void Report(NTSKEOverSSHExchange Exchange) => reported.Enqueue(Exchange);
 
-            ntsServer!.OnSSHKeyExchange += Report;
+            isolatedServer.OnSSHKeyExchange += Report;
 
             try
             {
 
-                await using var sshClient  = await ConnectAsync(clientKey);
+                var hostKey               = isolatedServer.SSHHostKeys[0].PublicKeyBlob;
+                await using var sshClient = await SSHClient.Connect(
+                                                      "127.0.0.1",
+                                                      isolatedServer.SSHPort!.Value,
+                                                      new SSHClientOptions {
+                                                          Username       = User_Id.Parse("ntske"),
+                                                          Credentials    = [ clientKey ],
+                                                          VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey)
+                                                      }
+                                                  );
 
-                var served                 = await NewNTSClient().GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
+                var ntsClient             = new NTSClient(
+                                                Hermod.DNS.DomainName.Localhost,
+                                                NTP_Port:             isolatedServer.UDPPort,
+                                                IPVersionPreference:  IPVersionPreference.IPv4Only
+                                            );
+
+                var served                = await ntsClient.GetNTSKERecordsOverSSH(sshClient, Timeout: Patience.ForAnAnswer);
 
                 Assert.That(served.Success, Is.True, served.ErrorMessage);
 
@@ -669,7 +695,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.NTS
             }
             finally
             {
-                ntsServer.OnSSHKeyExchange -= Report;
+                isolatedServer.OnSSHKeyExchange -= Report;
+                await isolatedServer.ShutdownAsync();
             }
 
         }

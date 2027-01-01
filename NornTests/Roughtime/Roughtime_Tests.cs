@@ -388,7 +388,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
 
             await server.StartAsync();
 
-            var client = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(10));
+            // SLH-DSA-SHA2-128s signs both DELE and SREP in software and can take several seconds under parallel CI load.
+            var client = new RoughtimeClient(Timeout: TimeSpan.FromSeconds(30));
 
             foreach (var kp in allKeys)
             {
@@ -399,13 +400,19 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
                                       Addresses:  [ new RoughtimeAddress(RoughtimeTransport.Tcp, "127.0.0.1", server.TcpPort!.Value) ]
                                   );
 
+                var before    = DateTimeOffset.UtcNow;
                 var tcpResult = await client.QuerySingleAsync(tcpEndpoint);
+                var after     = DateTimeOffset.UtcNow;
                 Assert.That(tcpResult.Success, Is.True,
                             $"TCP query failed for suite {kp.Suite.PublicKeyType}: {tcpResult.ErrorMessage}");
                 Assert.That(tcpResult.NegotiatedVersion, Is.EqualTo(kp.Suite.VersionId));
                 Assert.That(tcpResult.RadiusSeconds, Is.GreaterThanOrEqualTo(1u));
-                Assert.That((tcpResult.Midpoint!.Value - DateTimeOffset.UtcNow).Duration(),
-                            Is.LessThan(TimeSpan.FromSeconds(10)));
+                Assert.That(tcpResult.Midpoint, Is.Not.Null);
+                if (tcpResult.Midpoint is DateTimeOffset midpoint)
+                {
+                    Assert.That(midpoint, Is.GreaterThanOrEqualTo(before - TimeSpan.FromSeconds(2)));
+                    Assert.That(midpoint, Is.LessThanOrEqualTo(after + TimeSpan.FromSeconds(2)));
+                }
 
                 // Classical Ed25519 and Ed448 fit comfortably in a single UDP datagram.
                 if (kp.Suite.VersionId is RoughtimeVersions.V1_Ed25519 or RoughtimeVersions.Ed448)
