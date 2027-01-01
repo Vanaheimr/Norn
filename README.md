@@ -1,4 +1,4 @@
-# Norn – Network Time Security (NTS) and Roughtime Client and Server for C# / .NET
+# Norn – Network Time Security (NTS) and Roughtime for C# / .NET
 
 [![CI](https://github.com/Vanaheimr/Norn/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/Norn/actions/workflows/ci.yml)
 
