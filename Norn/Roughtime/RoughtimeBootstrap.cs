@@ -111,16 +111,31 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             => anchorTime + Stopwatch.GetElapsedTime(anchorTimestamp);
 
         /// <summary>
-        /// Check whether an X.509 certificate's <c>[NotBefore, NotAfter]</c> validity window is
-        /// consistent with the Roughtime-bootstrapped current time (RFC 10049 § 6, RFC 8915 § 8.5),
-        /// accounting for <see cref="CurrentUncertainty"/>.
+        /// Conservatively check whether an X.509 certificate's <c>[NotBefore, NotAfter]</c>
+        /// validity window contains the entire Roughtime uncertainty interval
+        /// <c>[now - CurrentUncertainty, now + CurrentUncertainty]</c> (RFC 10049 § 6,
+        /// RFC 8915 § 8.5).
         /// </summary>
+        /// <remarks>
+        /// Requiring full containment rather than mere overlap fails closed: a certificate that
+        /// expired just before <c>now</c> or expires within the uncertainty radius cannot slip
+        /// through regardless of where the true time lies within <c>± CurrentUncertainty</c>.
+        /// </remarks>
         public Boolean IsCertificateValidNow(DateTimeOffset NotBefore, DateTimeOffset NotAfter)
         {
+
             var now         = GetUtcNow();
             var uncertainty = CurrentUncertainty;
-            return (now + uncertainty) >= NotBefore &&
-                   (now - uncertainty) <= NotAfter;
+
+            if (now - DateTimeOffset.MinValue < uncertainty ||
+                DateTimeOffset.MaxValue - now < uncertainty)
+            {
+                return false;
+            }
+
+            return (now - uncertainty) >= NotBefore &&
+                   (now + uncertainty) <= NotAfter;
+
         }
 
         /// <summary>

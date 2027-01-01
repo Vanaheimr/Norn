@@ -936,6 +936,37 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
             public override DateTimeOffset GetUtcNow() => current;
         }
 
+        [Test]
+        public void RoughtimeTimeProvider_IsCertificateValidNow_RequiresFullContainmentOfUncertaintyInterval()
+        {
+
+            var anchor   = new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero);
+            var provider = new RoughtimeTimeProvider(anchor, InitialUncertainty: TimeSpan.FromSeconds(10), FrequencyErrorBound: 0);
+            var now      = provider.GetUtcNow();
+
+            Assert.Multiple(() => {
+                // Entire [now - 10s, now + 10s] lies inside [now - 30s, now + 30s] -> accepted.
+                Assert.That(provider.IsCertificateValidNow(now - TimeSpan.FromSeconds(30), now + TimeSpan.FromSeconds(30)), Is.True);
+
+                // Partial overlap at NotAfter: expired 2s ago (still inside [now - 10s, now + 10s]) -> MUST be rejected.
+                Assert.That(provider.IsCertificateValidNow(now - TimeSpan.FromDays(1), now - TimeSpan.FromSeconds(2)), Is.False,
+                            "Certificate that expired within the uncertainty radius must be rejected.");
+
+                // Partial overlap at NotAfter: expires 5s from now while uncertainty is 10s -> MUST be rejected.
+                Assert.That(provider.IsCertificateValidNow(now - TimeSpan.FromDays(1), now + TimeSpan.FromSeconds(5)), Is.False,
+                            "Certificate expiring before (now + uncertainty) must be rejected.");
+
+                // Partial overlap at NotBefore: became valid only 5s ago while uncertainty is 10s -> MUST be rejected.
+                Assert.That(provider.IsCertificateValidNow(now - TimeSpan.FromSeconds(5), now + TimeSpan.FromDays(1)), Is.False,
+                            "Certificate with NotBefore after (now - uncertainty) must be rejected.");
+
+                // Partial overlap at NotBefore: not valid until 2s in the future -> MUST be rejected.
+                Assert.That(provider.IsCertificateValidNow(now + TimeSpan.FromSeconds(2), now + TimeSpan.FromDays(1)), Is.False,
+                            "Certificate not yet valid at now must be rejected.");
+            });
+
+        }
+
         #endregion
 
     }
