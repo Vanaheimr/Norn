@@ -1,0 +1,154 @@
+name: Nightly
+
+# Daily build and test of Norn against the current master of all four sibling repositories
+# (Hermod, Styx, MetrologicalCBOR.NET, TOTP.NET) on Windows and Debian 13, plus the
+# [Explicit] live-network ExternalServers tests (public NTS and RFC 10049 Roughtime servers).
+#
+# Why separate from ci.yml:
+#   1. Catches breaking upstream changes in Hermod/Styx/TOTP.NET/MetrologicalCBOR.NET overnight
+#      even when Norn itself has had no pushes.
+#   2. Repeats the full offline suite daily to surface timing flakes on hosted runners.
+#   3. Runs the [Explicit] ExternalServers classes by explicit class-name filter (selecting by
+#      TestCategory=External alone does not run [Explicit] fixtures under NUnit). The live
+#      external step is informational because datacenter egress on UDP/123, TCP/4460 and
+#      UDP/5319 is occasionally filtered or rate-limited on hosted runners.
+on:
+  schedule:
+    # 03:17 UTC. Off the hour and slightly ahead of NTSConformanceTests' nightly (03:23 UTC).
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            leg: windows-latest
+          - os: ubuntu-latest
+            container: debian:13
+            leg: debian-13-container
+    name: nightly (${{ matrix.leg }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Install git and the .NET prerequisites (Debian container)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 openssh-client tzdata
+          git config --system http.version HTTP/1.1
+
+      - name: Allow long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v7
+        with:
+          path: Norn
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/Hermod
+          path: Hermod
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/Styx
+          path: Styx
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/MetrologicalCBOR.NET
+          path: MetrologicalCBOR.NET
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Record sibling revisions
+        shell: bash
+        run: |
+          {
+            echo '## Sibling revisions (${{ matrix.leg }})'
+            echo
+            for repo in Norn Hermod Styx MetrologicalCBOR.NET TOTP.NET; do
+              rev=$(git -C "$repo" log -1 --format='%h %s')
+              echo "- \`${repo}\`: ${rev}"
+            done
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        working-directory: Norn
+        run: dotnet build NornTests/NornTests.csproj --configuration Release
+
+      - name: Build the API projects
+        working-directory: Norn
+        shell: bash
+        run: |
+          dotnet build NornHTTPAPI/NornHTTPAPI.csproj --configuration Release
+          dotnet build NornWebAPI/NornWebAPI.csproj --configuration Release
+          dotnet build NornDroneHTTPAPI/NornDroneHTTPAPI.csproj --configuration Release
+          dotnet build NornDroneWebAPI/NornDroneWebAPI.csproj --configuration Release
+
+      - name: Build the timings and phase marks
+        working-directory: Norn
+        shell: bash
+        run: |
+          dotnet build NornTimings/NornTimings.csproj --configuration Release
+          dotnet build NornTimings/Phases/NornTimings.Phases.csproj --configuration Release
+
+      # Fatal: the complete offline test suite against sibling masters.
+      - name: Test (offline suite)
+        timeout-minutes: 25
+        working-directory: Norn
+        run: >
+          dotnet test NornTests/NornTests.csproj --configuration Release --no-build
+          --filter "TestCategory!=External&TestCategory!=LiveNetwork"
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFilePrefix=offline-${{ matrix.leg }}"
+          --results-directory artifacts
+
+      # Informational: explicitly select every [Explicit] ExternalServers test fixture by class
+      # name so NUnit executes all public NTS and RFC 10049 Roughtime server checks instead of
+      # silently skipping them. Hosted-runner UDP/TCP egress can be filtered, so this step
+      # reports into the job summary without failing the nightly gate.
+      - name: Test (public NTS and Roughtime servers, informational)
+        continue-on-error: true
+        timeout-minutes: 25
+        working-directory: Norn
+        shell: bash
+        run: |
+          set +e
+          dotnet test NornTests/NornTests.csproj --configuration Release --no-build \
+            --filter "FullyQualifiedName~Cloudflare_Tests|FullyQualifiedName~PTBTime1_Tests|FullyQualifiedName~PTBTime2_Tests|FullyQualifiedName~PTBTime3_Tests|FullyQualifiedName~PTBTime4_Tests|FullyQualifiedName~OpenChargingCloud1_Tests|FullyQualifiedName~OpenChargingCloud2_Tests|FullyQualifiedName~OpenChargingCloud3_Tests|FullyQualifiedName~RoughtimePublic_Tests" \
+            --logger "console;verbosity=normal" \
+            --logger "trx;LogFilePrefix=external-${{ matrix.leg }}" \
+            --results-directory artifacts 2>&1 | tee external.txt
+          {
+            echo '## Public NTS & Roughtime servers (informational, ${{ matrix.leg }})'
+            echo
+            echo 'Network-dependent: failures here may reflect hosted-runner egress rather than Norn.'
+            echo
+            echo '```'
+            grep -E "Passed!|Failed!|Bestanden!|Fehler!|Passed:|Failed:|Skipped:" external.txt || tail -10 external.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-nightly-${{ matrix.leg }}
+          path: Norn/artifacts/*.trx

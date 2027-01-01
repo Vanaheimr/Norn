@@ -131,11 +131,8 @@ jobs:
       # client; datacentre egress on UDP/123 and TCP/4460 is commonly blocked or
       # rate-limited, so those would fail for reasons that say nothing about Norn.
       #
-      # Those tests are also marked [Explicit], which means selecting them by category is
-      # not enough to make them run — a filter of TestCategory=External lists 60 cases and
-      # executes 4. So a nightly lane for them is not simply this filter inverted; it needs
-      # explicit selection to work at all, and a lane that silently runs almost nothing is
-      # worse than no lane. Left for when that is sorted out properly.
+      # Those tests are also marked [Explicit] and run daily in nightly.yml via explicit
+      # class-name selection (so NUnit executes every fixture rather than skipping [Explicit]).
       - name: Test
         timeout-minutes: 20
         working-directory: Norn

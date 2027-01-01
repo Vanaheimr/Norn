@@ -1,6 +1,7 @@
 # Norn – Network Time Security (NTS) and Roughtime for C# / .NET
 
 [![CI](https://github.com/Vanaheimr/Norn/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/Norn/actions/workflows/ci.yml)
+[![Nightly](https://github.com/Vanaheimr/Norn/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/Norn/actions/workflows/nightly.yml)
 
 <img src="Logo/norn-logo.svg" alt="drawing" width="25%"/>
 
