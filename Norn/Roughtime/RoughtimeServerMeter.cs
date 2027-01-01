@@ -97,6 +97,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 "Online delegated key rotations performed."
             );
 
+            meter.CreateObservableUpDownCounter(
+                "norn.roughtime.server.connections.active",
+                () => new Measurement<Int64>(Server.OpenTcpConnections, serverPort),
+                "{connection}",
+                "Roughtime TCP connections currently open."
+            );
+
+            meter.CreateObservableCounter(
+                "norn.roughtime.server.connections.refused",
+                () => new Measurement<Int64>(
+                    Server.Metrics.TcpConnectionsRejected,
+                    serverPort,
+                    new KeyValuePair<String, Object?>("norn.reason", "too_many")
+                ),
+                "{connection}",
+                "Roughtime TCP connections closed because per-client or global concurrency limits were reached."
+            );
+
             responseDuration = meter.CreateHistogram<Double>(
                                    "norn.roughtime.server.response.duration",
                                    "s",

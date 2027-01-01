@@ -17,12 +17,14 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 #endregion
 
@@ -37,11 +39,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                                                 Int64  ResponsesSent,
                                                 Int64  RequestsIgnored,
                                                 Int64  AmplificationRefused,
-                                                Int64  DelegationRotations = 0)
+                                                Int64  DelegationRotations    = 0,
+                                                Int64  TcpConnectionsRejected = 0)
     {
 
         public override String ToString()
-            => $"roughtime udp={UdpRequestsReceived} tcp={TcpRequestsReceived} sent={ResponsesSent} ignored={RequestsIgnored} amp_refused={AmplificationRefused}";
+            => $"roughtime udp={UdpRequestsReceived} tcp={TcpRequestsReceived} sent={ResponsesSent} ignored={RequestsIgnored} amp_refused={AmplificationRefused} tcp_rejected={TcpConnectionsRejected}";
 
     }
 
@@ -70,21 +73,30 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 => this.RootKey = RootKey;
         }
 
-        private readonly Dictionary<String, KeySlot>  slotsByServerId = new (StringComparer.Ordinal);
-        private readonly KeySlot[]                    allSlots;
-        private readonly UInt32[]                     supportedVersions;
-        private readonly System.Net.IPAddress         listenAddress;
-        private readonly Boolean                      enableUdp;
-        private readonly Boolean                      enableTcp;
-        private readonly UInt16                       configuredPort;
-        private readonly IReadOnlyList<Socket>        inheritedUdpSockets;
-        private readonly IReadOnlyList<Socket>        inheritedTcpSockets;
+        public const Int32             DefaultMaxConcurrentTcpConnections   = 64;
+        public const Int32             DefaultMaxTcpConnectionsPerClient    = 8;
+        public static readonly TimeSpan DefaultTcpIdleTimeout               = TimeSpan.FromSeconds(15);
+        public static readonly TimeSpan DefaultMaxTcpConnectionLifetime     = TimeSpan.FromSeconds(60);
+
+        private readonly Dictionary<String, KeySlot>                             slotsByServerId         = new (StringComparer.Ordinal);
+        private readonly KeySlot[]                                               allSlots;
+        private readonly UInt32[]                                                supportedVersions;
+        private readonly System.Net.IPAddress                                    listenAddress;
+        private readonly Boolean                                                 enableUdp;
+        private readonly Boolean                                                 enableTcp;
+        private readonly UInt16                                                  configuredPort;
+        private readonly IReadOnlyList<Socket>                                   inheritedUdpSockets;
+        private readonly IReadOnlyList<Socket>                                   inheritedTcpSockets;
+        private readonly SemaphoreSlim                                           tcpConnectionSemaphore;
+        private readonly ConcurrentDictionary<System.Net.IPAddress, Int32>       tcpConnectionsPerClient = new ();
+        private readonly ConcurrentDictionary<Int64, Task>                       activeTcpHandlers       = new ();
 
         private readonly List<Socket>                 ownedSockets = [];
         private readonly List<Task>                   loopTasks    = [];
         private RoughtimeServerMeter?                 meter;
         private CancellationTokenSource?              cts;
         private Int32                                 disposed;
+        private Int64                                 nextTcpHandlerId;
 
         private Int64                     udpRequestsReceived;
         private Int64                     tcpRequestsReceived;
@@ -92,6 +104,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         private Int64                     requestsIgnored;
         private Int64                     amplificationRefused;
         private Int64                     delegationRotations;
+        private Int64                     tcpConnectionsRejected;
 
         #endregion
 
@@ -152,13 +165,43 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// </summary>
         public IReadOnlyList<Socket>            InheritedTcpSockets  => inheritedTcpSockets;
 
+        /// <summary>
+        /// Maximum number of concurrent TCP connections served across all clients.
+        /// Excess connections are immediately closed before spawning a handler task.
+        /// </summary>
+        public Int32                            MaxConcurrentTcpConnections   { get; }
+
+        /// <summary>
+        /// Maximum number of concurrent TCP connections from one client (IPv4 address or IPv6 /64,
+        /// matching <see cref="NTSServer.MaxNTSKEConnectionsPerClient"/>).
+        /// </summary>
+        public Int32                            MaxTcpConnectionsPerClient    { get; }
+
+        /// <summary>
+        /// Maximum time a TCP connection may remain idle waiting for the next request.
+        /// </summary>
+        public TimeSpan                         TcpIdleTimeout                { get; }
+
+        /// <summary>
+        /// Absolute wall-clock lifetime of any single TCP connection, preventing slowloris or
+        /// trickle clients from pinning slots indefinitely.
+        /// </summary>
+        public TimeSpan                         MaxTcpConnectionLifetime      { get; }
+
+        /// <summary>
+        /// Number of TCP connections currently open.
+        /// </summary>
+        public Int64                            OpenTcpConnections
+            => MaxConcurrentTcpConnections - tcpConnectionSemaphore.CurrentCount;
+
         public RoughtimeServerMetrics           Metrics
             => new (Interlocked.Read(ref udpRequestsReceived),
                     Interlocked.Read(ref tcpRequestsReceived),
                     Interlocked.Read(ref responsesSent),
                     Interlocked.Read(ref requestsIgnored),
                     Interlocked.Read(ref amplificationRefused),
-                    Interlocked.Read(ref delegationRotations));
+                    Interlocked.Read(ref delegationRotations),
+                    Interlocked.Read(ref tcpConnectionsRejected));
 
         #endregion
 
@@ -169,17 +212,21 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// signature suite). If <paramref name="RootKeys"/> is empty/null, generates a fresh
         /// RFC 10049 v1 Ed25519 root key pair.
         /// </summary>
-        public RoughtimeServer(IEnumerable<RoughtimeKeyPair>?  RootKeys             = null,
-                               IPPort?                         Port                 = null,
-                               System.Net.IPAddress?           ListenAddress        = null,
-                               Boolean                         EnableUdp            = true,
-                               Boolean                         EnableTcp            = true,
-                               UInt32                          RadiusSeconds        = RoughtimeProtocol.DefaultRadiusSeconds,
-                               TimeSpan?                       DelegationLifetime   = null,
-                               TimeProvider?                   TimeProvider         = null,
-                               Double                          GreaseProbability    = 0.0,
-                               IEnumerable<Socket>?            InheritedUdpSockets  = null,
-                               IEnumerable<Socket>?            InheritedTcpSockets  = null)
+        public RoughtimeServer(IEnumerable<RoughtimeKeyPair>?  RootKeys                     = null,
+                               IPPort?                         Port                         = null,
+                               System.Net.IPAddress?           ListenAddress                = null,
+                               Boolean                         EnableUdp                    = true,
+                               Boolean                         EnableTcp                    = true,
+                               UInt32                          RadiusSeconds                = RoughtimeProtocol.DefaultRadiusSeconds,
+                               TimeSpan?                       DelegationLifetime           = null,
+                               TimeProvider?                   TimeProvider                 = null,
+                               Double                          GreaseProbability            = 0.0,
+                               IEnumerable<Socket>?            InheritedUdpSockets          = null,
+                               IEnumerable<Socket>?            InheritedTcpSockets          = null,
+                               Int32?                          MaxConcurrentTcpConnections  = null,
+                               Int32?                          MaxTcpConnectionsPerClient   = null,
+                               TimeSpan?                       TcpIdleTimeout               = null,
+                               TimeSpan?                       MaxTcpConnectionLifetime     = null)
         {
 
             inheritedUdpSockets = InheritedUdpSockets?.ToArray() ?? [];
@@ -192,6 +239,23 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
 
             if (RadiusSeconds == 0)
                 throw new ArgumentOutOfRangeException(nameof(RadiusSeconds), "RFC 10049 § 5.2.5 forbids RADI=0.");
+
+            var maxConcurrent = MaxConcurrentTcpConnections ?? DefaultMaxConcurrentTcpConnections;
+            var maxPerClient  = MaxTcpConnectionsPerClient  ?? DefaultMaxTcpConnectionsPerClient;
+            var idleTimeout   = TcpIdleTimeout              ?? DefaultTcpIdleTimeout;
+            var maxLifetime   = MaxTcpConnectionLifetime    ?? DefaultMaxTcpConnectionLifetime;
+
+            if (maxConcurrent < 1)
+                throw new ArgumentOutOfRangeException(nameof(MaxConcurrentTcpConnections), "Must be at least 1.");
+
+            if (maxPerClient < 1)
+                throw new ArgumentOutOfRangeException(nameof(MaxTcpConnectionsPerClient), "Must be at least 1.");
+
+            if (idleTimeout <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(TcpIdleTimeout), "Must be positive.");
+
+            if (maxLifetime <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(MaxTcpConnectionLifetime), "Must be positive.");
 
             var keys = RootKeys?.ToArray() ?? [];
             if (keys.Length == 0)
@@ -207,15 +271,20 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 allSlots[i] = slot;
             }
 
-            supportedVersions       = keys.Select(k => k.Suite.VersionId).Distinct().Order().ToArray();
-            listenAddress           = ListenAddress ?? System.Net.IPAddress.Loopback;
-            enableUdp               = EnableUdp;
-            enableTcp               = EnableTcp;
-            configuredPort          = Port?.ToUInt16() ?? RoughtimeProtocol.DefaultPort.ToUInt16();
-            this.RadiusSeconds      = RadiusSeconds;
-            this.DelegationLifetime = DelegationLifetime ?? TimeSpan.FromHours(24);
-            this.TimeProvider       = TimeProvider ?? System.TimeProvider.System;
-            this.GreaseProbability  = Math.Clamp(GreaseProbability, 0.0, 1.0);
+            supportedVersions                = keys.Select(k => k.Suite.VersionId).Distinct().Order().ToArray();
+            listenAddress                    = ListenAddress ?? System.Net.IPAddress.Loopback;
+            enableUdp                        = EnableUdp;
+            enableTcp                        = EnableTcp;
+            configuredPort                   = Port?.ToUInt16() ?? RoughtimeProtocol.DefaultPort.ToUInt16();
+            this.RadiusSeconds               = RadiusSeconds;
+            this.DelegationLifetime          = DelegationLifetime ?? TimeSpan.FromHours(24);
+            this.TimeProvider                = TimeProvider ?? System.TimeProvider.System;
+            this.GreaseProbability           = Math.Clamp(GreaseProbability, 0.0, 1.0);
+            this.MaxConcurrentTcpConnections = maxConcurrent;
+            this.MaxTcpConnectionsPerClient  = maxPerClient;
+            this.TcpIdleTimeout              = idleTimeout;
+            this.MaxTcpConnectionLifetime    = maxLifetime;
+            this.tcpConnectionSemaphore      = new SemaphoreSlim(maxConcurrent, maxConcurrent);
 
         }
 
@@ -275,7 +344,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                         if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
                             tcpSocket.DualMode = true;
                         tcpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
-                        tcpSocket.Listen(128);
+                        tcpSocket.Listen(Math.Max(64, MaxConcurrentTcpConnections));
                         ownedSockets.Add(tcpSocket);
                         TcpPort = IPPort.Parse((UInt16) ((IPEndPoint) tcpSocket.LocalEndPoint!).Port);
                         loopTasks.Add(Task.Run(() => RunTcpLoopAsync(tcpSocket, cts.Token)));
@@ -320,6 +389,10 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             foreach (var task in loopTasks)
                 try { await task.ConfigureAwait(false); } catch { }
             loopTasks.Clear();
+
+            var handlers = activeTcpHandlers.Values.ToArray();
+            if (handlers.Length > 0)
+                try { await Task.WhenAll(handlers).ConfigureAwait(false); } catch { }
 
             Interlocked.Exchange(ref meter, null)?.Dispose();
             source.Dispose();
@@ -584,7 +657,48 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 try
                 {
                     var client = await Listener.AcceptAsync(CancellationToken).ConfigureAwait(false);
-                    _ = Task.Run(() => HandleTcpConnectionAsync(client, CancellationToken));
+
+                    // Enforce per-client limit first so a single attacker at its own limit cannot
+                    // temporarily consume a global slot from honest clients (mirrors NTSServer).
+                    var clientKey = (client.RemoteEndPoint as IPEndPoint)?.Address is System.Net.IPAddress remoteAddress
+                                        ? NTPRateLimiter.ClientOf(remoteAddress, NTPRateLimiter.DefaultIPv6PrefixLength)
+                                        : null;
+
+                    if (clientKey is not null &&
+                        tcpConnectionsPerClient.AddOrUpdate(clientKey, 1, (_, open) => open + 1) > MaxTcpConnectionsPerClient)
+                    {
+                        ReleaseTcpClient(clientKey);
+                        Interlocked.Increment(ref tcpConnectionsRejected);
+                        try { client.Close(); client.Dispose(); } catch { }
+                        continue;
+                    }
+
+                    // Enforce global concurrency cap without blocking the accept loop.
+                    if (!tcpConnectionSemaphore.Wait(0))
+                    {
+                        ReleaseTcpClient(clientKey);
+                        Interlocked.Increment(ref tcpConnectionsRejected);
+                        try { client.Close(); client.Dispose(); } catch { }
+                        continue;
+                    }
+
+                    var handlerId = Interlocked.Increment(ref nextTcpHandlerId);
+                    var done      = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    activeTcpHandlers[handlerId] = done.Task;
+
+                    _ = Task.Run(async () => {
+                            try
+                            {
+                                await HandleTcpConnectionAsync(client, CancellationToken).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                tcpConnectionSemaphore.Release();
+                                ReleaseTcpClient(clientKey);
+                                activeTcpHandlers.TryRemove(handlerId, out _);
+                                done.TrySetResult();
+                            }
+                        });
                 }
                 catch (OperationCanceledException)
                 {
@@ -604,22 +718,47 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
 
         }
 
+        private void ReleaseTcpClient(System.Net.IPAddress? Client)
+        {
+
+            if (Client is null)
+                return;
+
+            // Lock-free CAS decrement/removal so idle client keys are never leaked and concurrent
+            // increments cannot be lost.
+            while (tcpConnectionsPerClient.TryGetValue(Client, out var open))
+            {
+                if (open <= 1
+                        ? tcpConnectionsPerClient.TryRemove(new KeyValuePair<System.Net.IPAddress, Int32>(Client, open))
+                        : tcpConnectionsPerClient.TryUpdate(Client, open - 1, open))
+                {
+                    return;
+                }
+            }
+
+        }
+
         private async Task HandleTcpConnectionAsync(Socket Client, CancellationToken CancellationToken)
         {
 
             using (Client)
+            using (var lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken))
             {
+                // Absolute ceiling on connection duration so slowloris or trickle peers cannot pin
+                // a TCP slot indefinitely even by sending periodic traffic.
+                lifetimeCts.CancelAfter(MaxTcpConnectionLifetime);
+
                 try
                 {
 
                     await using var stream = new NetworkStream(Client, ownsSocket: false);
 
                     // RFC 10049 § 5: multiple requests and responses may be exchanged over one TCP connection.
-                    while (!CancellationToken.IsCancellationRequested)
+                    while (!lifetimeCts.IsCancellationRequested)
                     {
 
-                        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-                        idleCts.CancelAfter(TimeSpan.FromSeconds(30));
+                        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token);
+                        idleCts.CancelAfter(TcpIdleTimeout);
 
                         var request = await RoughtimePacket.ReadFromStreamAsync(stream, CancellationToken: idleCts.Token).ConfigureAwait(false);
                         if (request is null)
@@ -639,7 +778,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 }
                 catch
                 {
-                    // RFC 10049 § 5: close the connection on format/timeout errors.
+                    // RFC 10049 § 5: close the connection on format/idle/lifetime errors.
                 }
             }
 
@@ -655,6 +794,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             if (Interlocked.Exchange(ref disposed, 1) != 0)
                 return;
             ShutdownAsync().GetAwaiter().GetResult();
+            tcpConnectionSemaphore.Dispose();
         }
 
         public async ValueTask DisposeAsync()
@@ -662,6 +802,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             if (Interlocked.Exchange(ref disposed, 1) != 0)
                 return;
             await ShutdownAsync().ConfigureAwait(false);
+            tcpConnectionSemaphore.Dispose();
         }
 
         #endregion

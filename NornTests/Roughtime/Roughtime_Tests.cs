@@ -688,6 +688,164 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
 
         }
 
+        [Test]
+        public async Task TcpLimits_EnforcePerClientCap_GlobalCap_IdleTimeout_AndAbsoluteLifetime()
+        {
+
+            var key = RoughtimeSuites.Ed25519.GenerateKeyPair();
+
+            // 1. Per-client cap (2) + global cap (3): a client on 127.0.0.1 holding 2 idle sockets
+            //    has its 3rd rejected, while 127.0.0.2 still gets served; once all 3 global slots
+            //    are held, another distinct IP (127.0.0.3) is also rejected until slots free up.
+            await using (var server = new RoughtimeServer(
+                                          RootKeys:                     [ key ],
+                                          Port:                         IPPort.Zero,
+                                          ListenAddress:                System.Net.IPAddress.Any,
+                                          EnableUdp:                    false,
+                                          EnableTcp:                    true,
+                                          MaxConcurrentTcpConnections:  3,
+                                          MaxTcpConnectionsPerClient:   2,
+                                          TcpIdleTimeout:               TimeSpan.FromSeconds(10),
+                                          MaxTcpConnectionLifetime:     TimeSpan.FromSeconds(30)
+                                      ))
+            {
+                await server.StartAsync();
+                var port = server.TcpPort!.Value.ToUInt16();
+
+                using var hold1 = new TcpClient(new IPEndPoint(System.Net.IPAddress.Parse("127.0.0.1"), 0));
+                using var hold2 = new TcpClient(new IPEndPoint(System.Net.IPAddress.Parse("127.0.0.1"), 0));
+                await hold1.ConnectAsync(System.Net.IPAddress.Parse("127.0.0.1"), port);
+                await hold2.ConnectAsync(System.Net.IPAddress.Parse("127.0.0.1"), port);
+
+                // Wait until the accept loop has registered both slots.
+                Assert.That(() => server.OpenTcpConnections, Is.EqualTo(2).After(5000, 20));
+
+                // 3rd connection from 127.0.0.1 exceeds MaxTcpConnectionsPerClient=2 -> closed immediately.
+                using (var excessSameIp = new TcpClient(new IPEndPoint(System.Net.IPAddress.Parse("127.0.0.1"), 0)))
+                {
+                    await excessSameIp.ConnectAsync(System.Net.IPAddress.Parse("127.0.0.1"), port);
+                    var req = RoughtimeClient.BuildRequestPacket(key.Suite, key.PublicKey, RandomNumberGenerator.GetBytes(32), RoughtimeTransport.Tcp);
+                    try
+                    {
+                        await excessSameIp.GetStream().WriteAsync(req);
+                        var buf = new Byte[16];
+                        var n   = await excessSameIp.GetStream().ReadAsync(buf);
+                        Assert.That(n, Is.Zero, "Excess per-client TCP connection must be closed by server.");
+                    }
+                    catch (IOException) { /* RST/FIN from server */ }
+                    catch (SocketException) { /* RST from server */ }
+                }
+
+                Assert.That(() => server.Metrics.TcpConnectionsRejected, Is.GreaterThanOrEqualTo(1).After(5000, 20));
+
+                // Different client IP (127.0.0.2) still has a free global slot (2/3 used).
+                using var hold3 = new TcpClient(new IPEndPoint(System.Net.IPAddress.Parse("127.0.0.2"), 0));
+                await hold3.ConnectAsync(System.Net.IPAddress.Parse("127.0.0.2"), port);
+                var reqOther = RoughtimeClient.BuildRequestPacket(key.Suite, key.PublicKey, RandomNumberGenerator.GetBytes(32), RoughtimeTransport.Tcp);
+                await hold3.GetStream().WriteAsync(reqOther);
+                var repOther = await RoughtimePacket.ReadFromStreamAsync(hold3.GetStream());
+                Assert.That(repOther, Is.Not.Null, "A different client IP must still be served while slots remain.");
+                Assert.That(() => server.OpenTcpConnections, Is.EqualTo(3).After(5000, 20));
+
+                // Now all 3 global slots are occupied -> 127.0.0.3 must be rejected by global SemaphoreSlim.
+                var rejectedBefore = server.Metrics.TcpConnectionsRejected;
+                using (var excessGlobal = new TcpClient(new IPEndPoint(System.Net.IPAddress.Parse("127.0.0.3"), 0)))
+                {
+                    await excessGlobal.ConnectAsync(System.Net.IPAddress.Parse("127.0.0.3"), port);
+                    try
+                    {
+                        await excessGlobal.GetStream().WriteAsync(reqOther);
+                        var buf = new Byte[16];
+                        var n   = await excessGlobal.GetStream().ReadAsync(buf);
+                        Assert.That(n, Is.Zero, "Excess global TCP connection must be closed by server.");
+                    }
+                    catch (IOException) { }
+                    catch (SocketException) { }
+                }
+
+                Assert.That(() => server.Metrics.TcpConnectionsRejected, Is.GreaterThan(rejectedBefore).After(5000, 20));
+
+                hold1.Close();
+                hold2.Close();
+                hold3.Close();
+                Assert.That(() => server.OpenTcpConnections, Is.EqualTo(0).After(5000, 20));
+            }
+
+            // 2. Absolute lifetime caps a trickle client that never goes idle.
+            await using (var server = new RoughtimeServer(
+                                          RootKeys:                     [ key ],
+                                          Port:                         IPPort.Zero,
+                                          ListenAddress:                System.Net.IPAddress.Loopback,
+                                          EnableUdp:                    false,
+                                          EnableTcp:                    true,
+                                          TcpIdleTimeout:               TimeSpan.FromSeconds(5),
+                                          MaxTcpConnectionLifetime:     TimeSpan.FromMilliseconds(300)
+                                      ))
+            {
+                await server.StartAsync();
+                using var trickle = new TcpClient();
+                await trickle.ConnectAsync(System.Net.IPAddress.Loopback, server.TcpPort!.Value.ToUInt16());
+                var stream = trickle.GetStream();
+
+                var answers = 0;
+                var closed  = false;
+                var limit   = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+
+                while (DateTime.UtcNow < limit)
+                {
+                    try
+                    {
+                        var req = RoughtimeClient.BuildRequestPacket(key.Suite, key.PublicKey, RandomNumberGenerator.GetBytes(32), RoughtimeTransport.Tcp);
+                        await stream.WriteAsync(req);
+                        var resp = await RoughtimePacket.ReadFromStreamAsync(stream);
+                        if (resp is null)
+                        {
+                            closed = true;
+                            break;
+                        }
+                        answers++;
+                        await Task.Delay(75);
+                    }
+                    catch (IOException)
+                    {
+                        closed = true;
+                        break;
+                    }
+                    catch (SocketException)
+                    {
+                        closed = true;
+                        break;
+                    }
+                }
+
+                Assert.That(answers, Is.GreaterThanOrEqualTo(1), "Trickle client should receive at least one initial answer.");
+                Assert.That(closed,  Is.True, "Server must terminate TCP connection once MaxTcpConnectionLifetime expires.");
+                Assert.That(() => server.OpenTcpConnections, Is.EqualTo(0).After(5000, 20));
+            }
+
+            // 3. Idle timeout closes a half-open slowloris socket sending only partial header bytes.
+            await using (var server = new RoughtimeServer(
+                                          RootKeys:                     [ key ],
+                                          Port:                         IPPort.Zero,
+                                          ListenAddress:                System.Net.IPAddress.Loopback,
+                                          EnableUdp:                    false,
+                                          EnableTcp:                    true,
+                                          TcpIdleTimeout:               TimeSpan.FromMilliseconds(200),
+                                          MaxTcpConnectionLifetime:     TimeSpan.FromSeconds(10)
+                                      ))
+            {
+                await server.StartAsync();
+                using var slowloris = new TcpClient();
+                await slowloris.ConnectAsync(System.Net.IPAddress.Loopback, server.TcpPort!.Value.ToUInt16());
+                // Send only 4 bytes of "ROUG" and stall.
+                await slowloris.GetStream().WriteAsync("ROUG"u8.ToArray());
+
+                Assert.That(() => server.OpenTcpConnections, Is.EqualTo(0).After(5000, 25),
+                            "Half-open TCP connection must be reaped after TcpIdleTimeout.");
+            }
+
+        }
+
         #endregion
 
     }

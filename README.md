@@ -146,6 +146,7 @@ dotnet-counters monitor --process-id 1234 --counters Vanaheimr.Norn.NTS.Server,V
 | `norn.roughtime.server.responses` | | Roughtime signed responses sent |
 | `norn.roughtime.server.requests.refused` | `norn.reason`: `invalid`, `amplification` | Roughtime requests ignored or dropped for § 9.7 amplification protection |
 | `norn.roughtime.server.delegation_rotations` | | online delegation key rotations performed |
+| `norn.roughtime.server.connections.active`, `.refused` | `norn.reason`: `too_many` | open Roughtime TCP connections and those rejected by per-IP or global limits |
 | `norn.roughtime.server.response.duration` | `norn.transport`: `udp`, `tcp` | seconds from receiving a Roughtime request until its response was built |
 
 Those of a server carry its port as `server.port`. Worth an alarm: `norn.timesync.rounds` other than
