@@ -308,19 +308,39 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
     {
 
         /// <summary>
-        /// Server midpoint timestamp as UTC <see cref="DateTimeOffset"/> (RFC 10049 § 4.1.4).
+        /// Highest Unix timestamp representable as a .NET <see cref="DateTimeOffset"/>
+        /// (<c>9999-12-31T23:59:59Z</c>). Larger uint64 <c>MIDP</c> values return <c>null</c> from
+        /// <see cref="Midpoint"/> instead of throwing <see cref="ArgumentOutOfRangeException"/> or
+        /// wrapping negative.
+        /// </summary>
+        public const UInt64 MaxRepresentableUnixSeconds = 253_402_300_799UL;
+
+        /// <summary>
+        /// Server midpoint timestamp as UTC <see cref="DateTimeOffset"/> (RFC 10049 § 4.1.4), or
+        /// <c>null</c> when the query failed or <see cref="MidpointSeconds"/> exceeds
+        /// <see cref="MaxRepresentableUnixSeconds"/>.
         /// </summary>
         public DateTimeOffset? Midpoint
-            => Success
+            => Success && MidpointSeconds <= MaxRepresentableUnixSeconds
                    ? DateTimeOffset.FromUnixTimeSeconds((Int64) MidpointSeconds)
                    : null;
 
         /// <summary>
-        /// Uncertainty radius as <see cref="TimeSpan"/>.
+        /// Server-reported uncertainty radius (<c>RADI</c>) as <see cref="TimeSpan"/>.
         /// </summary>
         public TimeSpan? Radius
             => Success
                    ? TimeSpan.FromSeconds(RadiusSeconds)
+                   : null;
+
+        /// <summary>
+        /// Effective uncertainty radius including half of the observed <see cref="RoundTripTime"/>
+        /// (<c>RADI + RTT / 2</c>).
+        /// </summary>
+        public TimeSpan? EffectiveRadius
+            => Success
+                   ? TimeSpan.FromSeconds(RadiusSeconds) +
+                     (RoundTripTime is TimeSpan rtt && rtt > TimeSpan.Zero ? rtt / 2 : TimeSpan.Zero)
                    : null;
 
         /// <summary>

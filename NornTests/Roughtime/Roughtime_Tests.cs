@@ -408,14 +408,31 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
                                      );
             await server.StartAsync();
 
-            // Build an unpadded TCP-style request (< 1024 bytes) and feed it on the UDP path.
+            // Build an unpadded TCP-style request (~116 B, shorter than the ~416 B Ed25519 response)
+            // and feed it on the UDP path. RFC 10049 § 5.1 / § 9.7 forbids sending a UDP response
+            // larger than its request (while answering requests < 1024 B whose response still fits
+            // without amplification is OPTIONAL).
             var nonce        = RandomNumberGenerator.GetBytes(32);
             var shortRequest = RoughtimeClient.BuildRequestPacket(key.Suite, key.PublicKey, nonce, RoughtimeTransport.Tcp);
-            Assert.That(shortRequest.Length, Is.LessThan(RoughtimeProtocol.MinUdpRequestMessageBytes));
+            Assert.That(shortRequest.Length, Is.LessThan(400));
 
             var reply = server.HandleRequestPacket(shortRequest, RoughtimeTransport.Udp);
-            Assert.That(reply, Is.Null, "RFC 10049 § 9.7: UDP request shorter than 1024 bytes MUST NOT be answered.");
+            Assert.That(reply, Is.Null, "RFC 10049 § 9.7: UDP response larger than the request MUST NOT be sent (amplification guard).");
             Assert.That(server.Metrics.AmplificationRefused, Is.EqualTo(1));
+
+            // A 600-byte UDP request (< 1024 B, but larger than the 416 B Ed25519 response) causes
+            // zero amplification and MAY be answered per RFC 10049 § 5.1 / § 9.7.
+            var mediumMsg = new RoughtimeMessage([
+                                new (RoughtimeTags.VER,  RoughtimeMessage.UInt32ListBytes([ RoughtimeVersions.V1_Ed25519 ])),
+                                new (RoughtimeTags.SRV,  key.ServerId),
+                                new (RoughtimeTags.NONC, nonce),
+                                new (RoughtimeTags.TYPE, RoughtimeMessage.UInt32Bytes(RoughtimeProtocol.RequestType)),
+                                new (RoughtimeTags.ZZZZ, new Byte[480])
+                            ]);
+            var mediumReq   = RoughtimePacket.Encode(mediumMsg);
+            var mediumReply = server.HandleRequestPacket(mediumReq, RoughtimeTransport.Udp);
+            Assert.That(mediumReply, Is.Not.Null, "Non-amplifying UDP request (< 1024 B, response <= request) is permitted by RFC 10049 § 5.1.");
+            Assert.That(mediumReply!.Length, Is.LessThanOrEqualTo(mediumReq.Length));
 
         }
 
@@ -964,6 +981,55 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
                 Assert.That(provider.IsCertificateValidNow(now + TimeSpan.FromSeconds(2), now + TimeSpan.FromDays(1)), Is.False,
                             "Certificate not yet valid at now must be rejected.");
             });
+
+        }
+
+        [Test]
+        public async Task ChainDefaults_RequireThreeServers_IncludeSpreadAndHalfRttInRadius_AndHandleExtremeMidpSafely()
+        {
+
+            // 1. Extreme valid uint64 MIDP (> DateTimeOffset.MaxValue) must return null from Midpoint
+            //    instead of throwing ArgumentOutOfRangeException or wrapping negative.
+            var extremeResult = new RoughtimeQueryResult(
+                                    Success:          true,
+                                    ServerName:       "extreme",
+                                    Transport:        RoughtimeTransport.Udp,
+                                    MidpointSeconds:  UInt64.MaxValue,
+                                    RadiusSeconds:    3,
+                                    RoundTripTime:    TimeSpan.FromMilliseconds(200)
+                                );
+            Assert.That(() => extremeResult.Midpoint, Throws.Nothing);
+            Assert.That(extremeResult.Midpoint,        Is.Null);
+            Assert.That(extremeResult.EffectiveRadius, Is.EqualTo(TimeSpan.FromMilliseconds(3100)));
+
+            // 2. Default MinimumResponses is 3 (RFC 10049 § 8.1): only 2 servers must fail unless caller lowers it.
+            var k1 = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            var k2 = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            var k3 = RoughtimeSuites.Ed25519.GenerateKeyPair();
+            var t0 = DateTimeOffset.UtcNow;
+
+            await using var s1 = new RoughtimeServer([ k1 ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, TimeProvider: new FixedTimeProvider(t0),                          RadiusSeconds: 3);
+            await using var s2 = new RoughtimeServer([ k2 ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, TimeProvider: new FixedTimeProvider(t0 + TimeSpan.FromSeconds(2)), RadiusSeconds: 3);
+            await using var s3 = new RoughtimeServer([ k3 ], Port: IPPort.Zero, ListenAddress: System.Net.IPAddress.Loopback, TimeProvider: new FixedTimeProvider(t0 + TimeSpan.FromSeconds(4)), RadiusSeconds: 3);
+
+            await s1.StartAsync();
+            await s2.StartAsync();
+            await s3.StartAsync();
+
+            var ep1 = new RoughtimeServerEndpoint("s1", k1.Suite, k1.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", s1.UdpPort!.Value) ]);
+            var ep2 = new RoughtimeServerEndpoint("s2", k2.Suite, k2.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", s2.UdpPort!.Value) ]);
+            var ep3 = new RoughtimeServerEndpoint("s3", k3.Suite, k3.PublicKey, [ new RoughtimeAddress(RoughtimeTransport.Udp, "127.0.0.1", s3.UdpPort!.Value) ]);
+
+            var twoOnly = await new RoughtimeClient().QueryChainAsync([ ep1, ep2 ], RepeatTwice: false);
+            Assert.That(twoOnly.Success,      Is.False, "Default MinimumResponses=3 (RFC 10049 § 8.1) must not succeed with only 2 servers.");
+            Assert.That(twoOnly.ErrorMessage, Does.Contain("3 required"));
+
+            // 3. Three servers spanning 4 seconds (causally consistent because 3+3=6 >= 4):
+            //    reported Radius MUST include both inter-server spread (~4 s) and RADI (3 s) + RTT/2 => >= 6.9 s!
+            var three = await new RoughtimeClient().QueryChainAsync([ ep1, ep2, ep3 ], RepeatTwice: false);
+            Assert.That(three.Success, Is.True, three.ErrorMessage);
+            Assert.That(three.Radius,  Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(6.5)),
+                        $"Chain radius ({three.Radius}) must include server spread (~4 s) + RADI (3 s) + RTT/2.");
 
         }
 

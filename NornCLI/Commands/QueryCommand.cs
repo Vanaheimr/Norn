@@ -207,7 +207,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
                 var bootstrap = await RoughtimeBootstrap.EstablishAsync(
                                           rtServers,
                                           Timeout:            timeout,
-                                          MinimumResponses:   Math.Min(2, rtServers.Count),
+                                          MinimumResponses:   3,
                                           CancellationToken:  CancellationToken
                                       );
 

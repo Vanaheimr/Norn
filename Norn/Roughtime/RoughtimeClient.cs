@@ -462,9 +462,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         /// <c>(i, j)</c> (<c>MIDP_i - RADI_i &lt;= MIDP_j + RADI_j</c>), and produces an
         /// <c>application/roughtime-malfeasance+json</c> proof whenever causal ordering is violated.
         /// </summary>
+        /// <param name="Servers">Configured trusted Roughtime servers (RFC 10049 § 8.1 recommends at least 3).</param>
+        /// <param name="RepeatTwice">Whether to query the server list twice in sequence (RFC 10049 § 8.2).</param>
+        /// <param name="MinimumResponses">Minimum number of distinct servers that must answer validly (default: 3 per RFC 10049 § 8.1).</param>
         public async Task<RoughtimeChainResult> QueryChainAsync(IReadOnlyList<RoughtimeServerEndpoint>  Servers,
                                                                 Boolean                                 RepeatTwice        = true,
-                                                                Int32                                   MinimumResponses   = 2,
+                                                                Int32                                   MinimumResponses   = 3,
                                                                 CancellationToken                       CancellationToken  = default)
         {
 
@@ -473,11 +476,15 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             if (Servers.Count == 0)
                 throw new ArgumentException("At least one Roughtime server is required.", nameof(Servers));
 
+            if (MinimumResponses < 1)
+                throw new ArgumentOutOfRangeException(nameof(MinimumResponses), "MinimumResponses must be at least 1.");
+
             var sequence = RepeatTwice && Servers.Count > 1
                                ? Servers.Concat(Servers).ToArray()
                                : Servers.ToArray();
 
-            var responses = new List<RoughtimeQueryResult>(sequence.Length);
+            var responses          = new List<RoughtimeQueryResult>(sequence.Length);
+            var receivedTimestamps = new List<(RoughtimeQueryResult Result, Int64 ReceivedAt)>(sequence.Length);
             Byte[]? prevResponsePacket = null;
 
             foreach (var server in sequence)
@@ -497,19 +504,24 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                 }
 
                 var result = await QuerySingleAsync(server, nonce, rand, CancellationToken: CancellationToken).ConfigureAwait(false);
+                var nowTs  = Stopwatch.GetTimestamp();
                 responses.Add(result);
 
-                if (result.Success && result.ResponsePacket is not null)
+                if (result.Success && result.RequestPacket is not null && result.ResponsePacket is not null)
+                {
                     prevResponsePacket = result.ResponsePacket;
+                    receivedTimestamps.Add((result, nowTs));
+                }
 
             }
 
-            var valid = responses.Where(r => r.Success && r.RequestPacket is not null && r.ResponsePacket is not null).ToArray();
-
-            if (valid.Length == 0)
+            if (receivedTimestamps.Count == 0)
                 return new RoughtimeChainResult(false, null, null, responses, false, null, "No Roughtime server answered validly.");
 
-            // Check causal ordering across all pairs (i, j) with i < j (RFC 10049 § 8.2).
+            var valid = receivedTimestamps.Select(x => x.Result).ToArray();
+
+            // Check causal ordering across all pairs (i, j) with i < j (RFC 10049 § 8.2),
+            // using raw uint64 seconds so extreme MIDP lies still yield verifiable malfeasance proofs.
             for (var i = 0; i < valid.Length; i++)
             {
                 for (var j = i + 1; j < valid.Length; j++)
@@ -542,23 +554,46 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
             }
 
             var distinctServers = valid.Select(r => Convert.ToBase64String(r.ServerPublicKey!)).Distinct().Count();
-            var required        = Math.Min(MinimumResponses, Servers.Count);
 
-            if (distinctServers < required)
+            if (distinctServers < MinimumResponses)
                 return new RoughtimeChainResult(
                            false, null, null, responses, false, null,
-                           $"Only {distinctServers} distinct Roughtime server(s) answered validly; {required} required."
+                           $"Only {distinctServers} distinct Roughtime server(s) answered validly; {MinimumResponses} required (RFC 10049 § 8.1)."
                        );
 
-            // Use the latest valid reading (anchored to the end of the chain) and conservative radius
-            // spanning the widest observed uncertainty.
-            var latest    = valid[^1];
-            var maxRadius = valid.Max(r => r.RadiusSeconds);
+            // Reject unrepresentable extreme MIDP timestamps cleanly instead of throwing.
+            if (receivedTimestamps.Any(x => x.Result.Midpoint is null))
+                return new RoughtimeChainResult(
+                           false, null, null, responses, false, null,
+                           "One or more Roughtime responses reported a MIDP outside the representable DateTimeOffset range."
+                       );
+
+            // Anchor to the final valid reading and compute a conservative radius that covers:
+            //   1. each server's reported RADI,
+            //   2. half of each server's observed RoundTripTime (network uncertainty), and
+            //   3. inter-server spread (projected forward monotonically to the anchor instant).
+            var (latest, anchorTs) = receivedTimestamps[^1];
+            var anchorMidpoint     = latest.Midpoint!.Value;
+            var conservativeRadius = TimeSpan.Zero;
+
+            foreach (var (reading, receivedAt) in receivedTimestamps)
+            {
+                var elapsedSinceReading = Stopwatch.GetElapsedTime(receivedAt, anchorTs);
+                var projectedMidpoint   = reading.Midpoint!.Value + elapsedSinceReading;
+                var spread              = (projectedMidpoint - anchorMidpoint).Duration();
+                var halfRtt             = reading.RoundTripTime is TimeSpan rtt && rtt > TimeSpan.Zero
+                                              ? rtt / 2
+                                              : TimeSpan.Zero;
+                var candidateRadius     = spread + TimeSpan.FromSeconds(reading.RadiusSeconds) + halfRtt;
+
+                if (candidateRadius > conservativeRadius)
+                    conservativeRadius = candidateRadius;
+            }
 
             return new RoughtimeChainResult(
                        Success:              true,
-                       Midpoint:             latest.Midpoint,
-                       Radius:               TimeSpan.FromSeconds(maxRadius),
+                       Midpoint:             anchorMidpoint,
+                       Radius:               conservativeRadius,
                        Responses:            responses,
                        MalfeasanceDetected:  false,
                        MalfeasanceReport:    null,

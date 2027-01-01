@@ -175,7 +175,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
         public static async Task<RoughtimeBootstrapResult> EstablishAsync(IReadOnlyList<RoughtimeServerEndpoint>  Servers,
                                                                           TimeSpan?                               Timeout              = null,
                                                                           Boolean                                 RepeatTwice          = true,
-                                                                          Int32                                   MinimumResponses     = 2,
+                                                                          Int32                                   MinimumResponses     = 3,
                                                                           Double                                  FrequencyErrorBound  = 1e-4,
                                                                           CancellationToken                       CancellationToken    = default)
         {

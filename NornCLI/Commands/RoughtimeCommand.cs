@@ -50,7 +50,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
               --suite <name>                Signature suite (default: ed25519; see --list-suites)
               --udp, --tcp                  Force UDP or TCP transport (default: UDP for classical, TCP for PQC)
               --servers <file.json>         RFC 10049 § 8.3 server list JSON for chained queries
-              --min-servers <n>             Minimum distinct servers required in chain (default: 2)
+              --min-servers <n>             Minimum distinct servers required in chain (default: 3, RFC 10049 § 8.1)
               --no-repeat                   Query each server once instead of twice in the chain
               --malfeasance-out <file>      Write application/roughtime-malfeasance+json if detected
               --verify-malfeasance <file>   Cryptographically verify a malfeasance report JSON file
@@ -83,7 +83,7 @@ namespace org.GraphDefined.Vanaheimr.Norn.CLI.Commands
             var publicKeyB64        = Arguments.Value("--public-key");
             var suiteName           = Arguments.Value("--suite", "ed25519")!;
             var serversFile         = Arguments.Value("--servers");
-            var minServers          = Arguments.CountValue("--min-servers", 2);
+            var minServers          = Arguments.CountValue("--min-servers", 3);
             var malfeasanceOut      = Arguments.Value("--malfeasance-out");
             var verifyMalfeasance   = Arguments.Value("--verify-malfeasance");
             var timeout             = Arguments.SecondsValue("--timeout") ?? TimeSpan.FromSeconds(5);
