@@ -1020,6 +1020,12 @@ namespace org.GraphDefined.Vanaheimr.Norn.NTS
                 socket.DualMode = true;
             }
 
+            // Nobody else on the same port. Windows alone has to be told: there somebody else may
+            // otherwise bind 127.0.0.1 beside this server's wildcard address, on the same port, and
+            // gets what clients of 127.0.0.1 send - and neither of the two hears of the other.
+            if (OperatingSystem.IsWindows())
+                socket.ExclusiveAddressUse = true;
+
             return socket;
 
         }

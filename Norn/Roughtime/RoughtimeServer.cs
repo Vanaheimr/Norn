@@ -332,6 +332,9 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                         var udpSocket = new Socket(listenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
                         if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
                             udpSocket.DualMode = true;
+                        // Nobody else on the same port, as Windows has to be told: see NTSServer.
+                        if (OperatingSystem.IsWindows())
+                            udpSocket.ExclusiveAddressUse = true;
                         udpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
                         ownedSockets.Add(udpSocket);
                         UdpPort = IPPort.Parse((UInt16) ((IPEndPoint) udpSocket.LocalEndPoint!).Port);
@@ -343,6 +346,8 @@ namespace org.GraphDefined.Vanaheimr.Norn.Roughtime
                         var tcpSocket = new Socket(listenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                         if (listenAddress.Equals(System.Net.IPAddress.IPv6Any))
                             tcpSocket.DualMode = true;
+                        if (OperatingSystem.IsWindows())
+                            tcpSocket.ExclusiveAddressUse = true;
                         tcpSocket.Bind(new IPEndPoint(listenAddress, configuredPort));
                         tcpSocket.Listen(Math.Max(64, MaxConcurrentTcpConnections));
                         ownedSockets.Add(tcpSocket);

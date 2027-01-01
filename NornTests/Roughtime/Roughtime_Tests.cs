@@ -335,6 +335,41 @@ namespace org.GraphDefined.Vanaheimr.Norn.Tests.Roughtime
 
         #endregion
 
+        #region NobodyElseBindsAPortOfTheServer(TCP, IPv6)
+
+        /// <summary>
+        /// A server on every address has its ports for itself: Windows would let somebody else
+        /// bind them on 127.0.0.1 and answer its clients there.
+        /// </summary>
+        [Test]
+        public async Task NobodyElseBindsAPortOfTheServer([Values] Boolean  TCP,
+                                                          [Values] Boolean  IPv6)
+        {
+
+            await using var server = new RoughtimeServer(
+                                         Port:           IPPort.Zero,
+                                         ListenAddress:  IPv6
+                                                             ? System.Net.IPAddress.IPv6Any
+                                                             : System.Net.IPAddress.Any
+                                     );
+
+            await server.StartAsync();
+
+            using var somebodyElse = TCP
+                                         ? new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                                         : new Socket(AddressFamily.InterNetwork, SocketType.Dgram,  ProtocolType.Udp);
+
+            var port   = TCP ? server.TcpPort!.Value : server.UdpPort!.Value;
+
+            var thrown = Assert.Catch<SocketException>(() => somebodyElse.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, port.ToUInt16())),
+                                                       $"somebody else has port {port} of a running server on 127.0.0.1");
+
+            Assert.That(FreePorts.IsAPortTaken(thrown), Is.True, thrown?.ToString());
+
+        }
+
+        #endregion
+
         #region Loopback Server <-> Client across all 8 suites, UDP/TCP, amplification & multi-key dispatch
 
         [Test]
